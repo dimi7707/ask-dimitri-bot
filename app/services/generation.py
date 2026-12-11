@@ -1,6 +1,10 @@
-from app.core.prompts import OUT_OF_SCOPE_LABEL, SCOPE_CLASSIFIER_PROMPT, SYSTEM_PROMPT
+import logging
+
+from app.core.prompts import IN_SCOPE_LABEL, OUT_OF_SCOPE_LABEL, SCOPE_CLASSIFIER_PROMPT, SYSTEM_PROMPT
 from app.integrations.generation.base import GenerationProvider
 from app.integrations.vector_store.base import RetrievedChunk
+
+logger = logging.getLogger(__name__)
 
 
 def generate_answer(
@@ -25,4 +29,7 @@ def classify_scope(question: str, *, provider: GenerationProvider) -> bool:
     guards the response, so ambiguity should not cost a legitimate question its answer.
     """
     verdict = provider.generate(system_prompt=SCOPE_CLASSIFIER_PROMPT, question=question, context=[])
-    return verdict.strip().upper() != OUT_OF_SCOPE_LABEL
+    normalized_verdict = verdict.strip().upper()
+    if normalized_verdict not in (OUT_OF_SCOPE_LABEL, IN_SCOPE_LABEL):
+        logger.warning("classify_scope received an unrecognized verdict: %r", verdict)
+    return normalized_verdict != OUT_OF_SCOPE_LABEL

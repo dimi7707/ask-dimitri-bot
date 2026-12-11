@@ -1,3 +1,5 @@
+import logging
+
 from app.core.prompts import SCOPE_CLASSIFIER_PROMPT, SYSTEM_PROMPT
 from app.integrations.vector_store.base import RetrievedChunk
 from app.services.generation import classify_scope, generate_answer
@@ -85,3 +87,39 @@ def test_classify_scope_falls_back_to_in_scope_on_an_unexpected_classifier_answe
     provider = FakeGenerationProvider(answer="no estoy seguro")
 
     assert classify_scope(QUESTION, provider=provider) is True
+
+
+def test_classify_scope_logs_the_raw_verdict_when_unrecognized(caplog):
+    provider = FakeGenerationProvider(answer="no estoy seguro")
+
+    with caplog.at_level(logging.WARNING):
+        classify_scope(QUESTION, provider=provider)
+
+    assert "no estoy seguro" in caplog.text
+
+
+def test_classify_scope_does_not_log_an_explicit_in_scope_verdict(caplog):
+    provider = FakeGenerationProvider(answer="IN_SCOPE")
+
+    with caplog.at_level(logging.WARNING):
+        classify_scope(QUESTION, provider=provider)
+
+    assert caplog.text == ""
+
+
+def test_classify_scope_does_not_log_an_explicit_out_of_scope_verdict(caplog):
+    provider = FakeGenerationProvider(answer="OUT_OF_SCOPE")
+
+    with caplog.at_level(logging.WARNING):
+        classify_scope(QUESTION, provider=provider)
+
+    assert caplog.text == ""
+
+
+def test_classify_scope_log_never_contains_the_question_text(caplog):
+    provider = FakeGenerationProvider(answer="no estoy seguro")
+
+    with caplog.at_level(logging.WARNING):
+        classify_scope(QUESTION, provider=provider)
+
+    assert QUESTION not in caplog.text
