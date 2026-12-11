@@ -59,8 +59,9 @@ and an unrecognized verdict is silently treated the same as an explicit `IN_SCOP
   `OUT_OF_SCOPE_LABEL` nor `IN_SCOPE_LABEL`, the system SHALL emit a log record, at **WARNING**
   level or higher, containing that raw verdict string.
 - **AC-4** — WHEN `classify_scope` receives a verdict whose `strip().upper()` equals `IN_SCOPE_LABEL`
-  exactly, the system SHALL NOT emit the AC-3 log record — an explicit "in scope" is not an
-  anomaly, and logging it on every ordinary request would bury the signal AC-3 exists to surface.
+  or `OUT_OF_SCOPE_LABEL` exactly, the system SHALL NOT emit the AC-3 log record — either is an
+  explicit, recognized answer rather than an anomaly, and logging either on every ordinary request
+  would bury the signal AC-3 exists to surface.
 - **AC-5** *(invariant)* — `classify_scope`'s return value SHALL NOT change for any input: it SHALL
   continue to return `False` if and only if `verdict.strip().upper() == OUT_OF_SCOPE_LABEL`,
   regardless of whether AC-3's logging fires.
@@ -89,9 +90,11 @@ is an anomaly signal, not routine information. Drives AC-3.
 
 *Rejected:* `ERROR`, because the classifier answering unexpected text is not a system failure — the
 fallback still serves the request correctly; reserving `ERROR` for actual failures (a future
-Bedrock `ClientError`, per roadmap C2) keeps the severity meaningful. `INFO`, because it would pass
-in the test suite (`caplog` captures regardless of level) while staying invisible in production,
-the one place AC-3 exists to help.
+Bedrock `ClientError`, per roadmap C2) keeps the severity meaningful. `INFO`, because it is the
+wrong severity for an anomaly signal — and, checked directly against this repo's default logging
+configuration (none), a test asserting on `caplog` at `INFO` would in fact **fail** here too,
+since `caplog` honors the logger's effective level (inherited `WARNING` from the unconfigured root
+logger), not just the production gap the question is really about.
 
 ### OQ-2 — Does "the configured in-scope label" in AC-3/AC-4 mean `IN_SCOPE_LABEL` from `app/core/prompts.py`? — **Closed**
 
@@ -128,3 +131,9 @@ C4) without putting user-submitted text in a log stream ahead of a PII policy de
   here — logging uses the standard library, not a vendor SDK.
 - This repo has no `CLAUDE.md`, `AGENTS.md`, `docs/architecture.md`, or ADR directory (same finding
   as `adb-002`). The authorities above, plus `openspec/specs/`, are what exists.
+- `docs/specs/README.md` requires that a change altering a capability's observable contract name
+  the `openspec/specs/` file it affects. AC-1 adds a second, observable validation scenario to
+  `POST /chat` (a question past the length ceiling, not just a missing one) that
+  `openspec/specs/rag-chat-api/spec.md`'s "Chat endpoint contract" requirement does not document
+  today. See `plan.md`'s "Affected layers" for how this is closed, following the precedent
+  `adb-002`'s OQ-7 set for the same situation.

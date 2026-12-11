@@ -97,10 +97,37 @@ AC-3 exists to capture.
 | Service | `app/services/generation.py` | Import `IN_SCOPE_LABEL`; add a module-level `logger`; normalize the verdict once in `classify_scope` and log on the unrecognized branch |
 | Tests (new) | `tests/models/test_schemas.py` | AC-1, AC-2 |
 | Tests (existing, extended) | `tests/services/test_generation.py` | AC-3, AC-4, AC-5 (re-confirm unchanged), AC-6 |
+| Capability spec | `openspec/specs/rag-chat-api/spec.md` | Add a scenario to "Chat endpoint contract" for AC-1's new 422 path (question over the length ceiling) |
 
 No change to the dependency direction: `app/api/routes/chat.py` imports both `app.models.schemas`
 and `app.services.generation` today; neither of those two modules imports the other, and this
 change does not introduce such an import.
+
+### `openspec/specs/rag-chat-api/spec.md` gains a scenario for AC-1, added in the implementing PR
+
+AC-1 adds a second observable validation outcome to `POST /chat` — today that capability spec's
+"Chat endpoint contract" requirement documents only "Missing question field is rejected"; after
+this change, a question over 500 characters also returns 422, and the capability spec is silent
+on it. `docs/specs/README.md` requires naming the affected `openspec/specs/` file when a change
+alters a capability's observable contract, which this does.
+
+The new scenario to add:
+
+```markdown
+#### Scenario: Question longer than the length ceiling is rejected
+- **WHEN** a client sends `POST /chat` with a `question` longer than 500 characters
+- **THEN** the response is HTTP 422 with a validation error, and no retrieval or generation call is made
+```
+
+*Follows the precedent `adb-002`'s OQ-7 set for the identical situation* (extending
+`openspec/specs/provider-lifecycle/spec.md` for the sibling providers it added): the edit lands in
+the **implementing PR**, not this docs-only spec PR, because it describes behavior that does not
+exist until the code ships — writing it now would document something false until the task that
+adds `max_length=500` lands. Tracked as task 2.3 in `tasks.md`.
+
+*Rejected:* leaving it for a later, separate cleanup. `adb-002` shipped the equivalent update in
+its own implementing PR rather than deferring it, and deferring it here would leave the capability
+spec stale the moment this change merges, for no reason stronger than "it's a different file."
 
 ## Invariant → enforcement
 
@@ -108,7 +135,7 @@ change does not introduce such an import.
 |---|---|---|---|
 | AC-1 | `question` has a hard length ceiling | `Field(max_length=500)` on `ChatRequest.question`, `app/models/schemas.py` | `tests/models/test_schemas.py::test_question_over_500_characters_is_rejected` (new) |
 | AC-5 | `classify_scope`'s fallback decision is unchanged | the single `return normalized_verdict != OUT_OF_SCOPE_LABEL` statement, `app/services/generation.py` | existing `tests/services/test_generation.py::test_classify_scope_falls_back_to_in_scope_on_an_unexpected_classifier_answer`, run unmodified |
-| AC-6 | the log record never carries the question text | the single `logger.warning(...)` call site inside `classify_scope` | `tests/services/test_generation.py::test_classify_scope_logs_the_raw_verdict_without_the_question` (new) — asserts the question string is not a substring of `caplog.text` |
+| AC-6 | the log record never carries the question text | the single `logger.warning(...)` call site inside `classify_scope` | `tests/services/test_generation.py::test_classify_scope_log_never_contains_the_question_text` (new) — asserts the question string is not a substring of `caplog.text` |
 
 ## Gates this change adds
 
