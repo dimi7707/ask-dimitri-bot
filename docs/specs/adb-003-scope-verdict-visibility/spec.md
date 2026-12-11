@@ -56,36 +56,69 @@ and an unrecognized verdict is silently treated the same as an explicit `IN_SCOP
   request exactly as it does today — no new rejection, no change to which providers are called or
   in what order.
 - **AC-3** — WHEN `classify_scope` receives a verdict whose `strip().upper()` is neither
-  `OUT_OF_SCOPE_LABEL` nor the configured in-scope label, the system SHALL emit a log record
-  containing that raw verdict string.
-- **AC-4** — WHEN `classify_scope` receives a verdict whose `strip().upper()` equals the configured
-  in-scope label exactly, the system SHALL NOT emit the AC-3 log record — an explicit "in scope" is
-  not an anomaly, and logging it on every ordinary request would bury the signal AC-3 exists to
-  surface.
+  `OUT_OF_SCOPE_LABEL` nor `IN_SCOPE_LABEL`, the system SHALL emit a log record, at **WARNING**
+  level or higher, containing that raw verdict string.
+- **AC-4** — WHEN `classify_scope` receives a verdict whose `strip().upper()` equals `IN_SCOPE_LABEL`
+  exactly, the system SHALL NOT emit the AC-3 log record — an explicit "in scope" is not an
+  anomaly, and logging it on every ordinary request would bury the signal AC-3 exists to surface.
 - **AC-5** *(invariant)* — `classify_scope`'s return value SHALL NOT change for any input: it SHALL
   continue to return `False` if and only if `verdict.strip().upper() == OUT_OF_SCOPE_LABEL`,
   regardless of whether AC-3's logging fires.
+- **AC-6** *(invariant)* — The AC-3 log record SHALL contain the raw verdict string and SHALL NOT
+  contain the original `question` text. The project's PII policy (tracked as an open decision
+  blocking roadmap item C9) has not been made yet, and the ticket itself only asks for the
+  verdict — logging the question as "useful context" would pre-empt a policy decision that has not
+  been taken.
 
 ## Open questions
 
-Raised while drafting; the blindspot pass may add more before any question here is closed.
+Raised while drafting, then expanded by the blindspot pass. All resolved with the requester before
+planning.
 
-### OQ-1 — What log level makes AC-3 actually visible, given the app configures no logging today?
+### OQ-1 — What log level makes AC-3 actually visible, given the app configures no logging today? — **Closed**
 
 `app/main.py` calls no `logging.basicConfig` / `dictConfig`, and nothing else in `app/` logs
 anything (confirmed by search). Python's root logger defaults to `WARNING` with a last-resort
-handler to stderr when no handler is configured. A log call at `INFO` would be silently dropped
-under that default in both local `uvicorn` and the Lambda/Mangum deployment — which would make
-AC-3 true in the test suite (via `caplog`, which captures regardless of level) and false in
-production, the one place this ticket is written for.
+handler to stderr when no handler is configured, and AWS Lambda's Python runtime attaches its own
+handler at the same default — so a log call at `WARNING` or higher surfaces in both local `uvicorn`
+and production without adding any logging configuration, while `INFO` would be silently dropped in
+both.
 
-### OQ-2 — Does "the configured in-scope label" in AC-3/AC-4 mean `IN_SCOPE_LABEL` from `app/core/prompts.py`?
+**Decision: `WARNING`.** Also the semantically correct level — an unrecognized classifier verdict
+is an anomaly signal, not routine information. Drives AC-3.
+
+*Rejected:* `ERROR`, because the classifier answering unexpected text is not a system failure — the
+fallback still serves the request correctly; reserving `ERROR` for actual failures (a future
+Bedrock `ClientError`, per roadmap C2) keeps the severity meaningful. `INFO`, because it would pass
+in the test suite (`caplog` captures regardless of level) while staying invisible in production,
+the one place AC-3 exists to help.
+
+### OQ-2 — Does "the configured in-scope label" in AC-3/AC-4 mean `IN_SCOPE_LABEL` from `app/core/prompts.py`? — **Closed**
 
 The ticket says to "revisar `app/core/prompts.py` para confirmar qué etiquetas espera
 `SCOPE_CLASSIFIER_PROMPT`". `app/core/prompts.py:49` defines `IN_SCOPE_LABEL = "IN_SCOPE"` as the
-only other label the prompt asks for, so AC-3/AC-4 are phrased against that constant rather than a
-new one. Flagged here rather than assumed silently, since it is the one piece of the ticket that
-was left for implementation to "decide".
+only other label the prompt asks for.
+
+**Decision: yes, `IN_SCOPE_LABEL`.** AC-3/AC-4 are phrased directly against that constant.
+Confirmed rather than assumed silently, since it was the one piece of the ticket explicitly left
+for implementation to "decide".
+
+*Rejected:* logging every verdict that isn't `OUT_OF_SCOPE_LABEL` (i.e. also logging explicit
+`IN_SCOPE` verdicts). That would fire on most normal requests, burying the anomaly signal AC-3
+exists to surface — the opposite of what the ticket asks for.
+
+### OQ-3 — Should the AC-3 log record ever include the question text? — **Closed**
+
+The ticket asks only to log "el veredicto crudo", but does not say explicitly that the question
+must stay out — and a reasonable future edit could add the question "for context" without
+realizing it is choosing a PII stance the project has not decided (`Política de PII` is an open
+item in the project roadmap, currently blocking C9).
+
+**Decision: explicitly excluded, recorded as AC-6.** The log contains only the raw verdict string.
+
+*Rejected:* including the question for easier debugging. Correlating a logged verdict back to its
+request is possible via existing request-level context (timestamp, and later a request ID under
+C4) without putting user-submitted text in a log stream ahead of a PII policy decision.
 
 ## Constraints from the repo's own rules
 
