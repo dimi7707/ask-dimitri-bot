@@ -5,7 +5,7 @@ tipo: historia de usuario
 prioridad: media
 tamaño: S
 estimado: ~25 min
-estado: abierto
+estado: cerrado
 componente: app/models/schemas.py, app/services/generation.py
 proyecto: Ask Dimitri Bot
 creado: 2026-12-09
@@ -18,7 +18,7 @@ relacionados: ninguno (corresponde al ítem C3 del roadmap)
 |---|---|
 | **Prioridad** | 🟡 Media |
 | **Tamaño** | S (~25 min) |
-| **Estado** | Abierto |
+| **Estado** | Cerrado |
 | **Componente** | `app/models/schemas.py`, `app/services/generation.py` |
 | **Origen** | Ítem **C3** de [[Estado actual - Pasos a seguir]] |
 
@@ -72,14 +72,14 @@ Dos huecos chicos, verificados contra el código el 2026-12-09:
 
 ## Criterios de aceptación
 
-- [ ] `ChatRequest(question="x" * 501)` falla la validación de Pydantic con un error claro.
-- [ ] Una pregunta dentro del límite sigue funcionando exactamente igual que hoy.
-- [ ] Cuando `classify_scope` recibe un veredicto que no es ni `OUT_OF_SCOPE` ni la etiqueta
+- [x] `ChatRequest(question="x" * 501)` falla la validación de Pydantic con un error claro.
+- [x] Una pregunta dentro del límite sigue funcionando exactamente igual que hoy.
+- [x] Cuando `classify_scope` recibe un veredicto que no es ni `OUT_OF_SCOPE` ni la etiqueta
       esperada de "en alcance", queda un log con el veredicto crudo.
-- [ ] El comportamiento de fallback documentado en el docstring actual (tratar lo no reconocido
+- [x] El comportamiento de fallback documentado en el docstring actual (tratar lo no reconocido
       como "en alcance") **no cambia** — este ticket agrega visibilidad, no cambia la decisión.
-- [ ] Tests existentes de `tests/services/test_generation.py` y de los esquemas siguen pasando.
-- [ ] Suite completo verde.
+- [x] Tests existentes de `tests/services/test_generation.py` y de los esquemas siguen pasando.
+- [x] Suite completo verde.
 
 ## Fuera de alcance
 

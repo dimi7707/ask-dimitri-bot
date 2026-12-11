@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Proposed |
+| **Status** | Implemented |
 | **Ticket** | [ticket.md](./ticket.md) (adb-003) |
 | **Type** | chore (cost guardrail + observability) |
 | **Related** | n/a — roadmap item C3; C2 (Bedrock error handling) and C4 (RAG-wide structured logging) are explicitly out of scope, tracked separately |
