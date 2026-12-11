@@ -306,3 +306,14 @@ def test_non_string_question_returns_422():
     client, _, _, _ = build_client()
 
     assert client.post("/chat", json={"question": 42}).status_code == 422
+
+
+def test_question_over_the_length_ceiling_returns_422_without_calling_any_provider():
+    client, embedder, vector_store, generator = build_client(chunks=[chunk("Python y AWS", 0.82)])
+
+    response = client.post("/chat", json={"question": "x" * 501})
+
+    assert response.status_code == 422
+    assert embedder.embedded_texts == []
+    assert vector_store.searches == []
+    assert generator.calls == []

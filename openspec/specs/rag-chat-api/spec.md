@@ -17,6 +17,10 @@ The system SHALL expose `POST /chat` accepting a JSON body with a `question` str
 - **WHEN** a client sends `POST /chat` with a body that has no `question` field
 - **THEN** the response is HTTP 422 with a validation error, and no retrieval or generation call is made
 
+#### Scenario: Question longer than the length ceiling is rejected
+- **WHEN** a client sends `POST /chat` with a `question` longer than 500 characters
+- **THEN** the response is HTTP 422 with a validation error, and no retrieval or generation call is made
+
 ### Requirement: Similarity-threshold hallucination guard
 The system SHALL compare the best similarity score among retrieved chunks against the `SIMILARITY_THRESHOLD` environment variable (default `0.6`). If the best score is below the threshold, the system SHALL NOT pass any retrieved chunk to the LLM as context, and SHALL respond that it does not have that information instead of generating a context-grounded answer.
 
