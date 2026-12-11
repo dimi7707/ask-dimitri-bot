@@ -4,7 +4,9 @@ from app.integrations.vector_store.base import RetrievedChunk
 
 
 class ChatRequest(BaseModel):
-    question: str = Field(min_length=1, description="Question about Dimitri's professional profile")
+    question: str = Field(
+        min_length=1, max_length=500, description="Question about Dimitri's professional profile"
+    )
 
     @field_validator("question")
     @classmethod
