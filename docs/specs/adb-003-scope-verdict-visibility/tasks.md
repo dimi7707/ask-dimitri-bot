@@ -76,7 +76,7 @@ roadmap item C7), and `openspec/specs/rag-chat-api/spec.md` updated per task 2.3
 
 | AC | Task | Test that proves it |
 |---|---|---|
-| AC-1 | 2.1, 2.2, 2.3 | `test_question_over_500_characters_is_rejected`, `test_question_at_exactly_500_characters_is_accepted` |
+| AC-1 | 2.1, 2.2, 2.3 | `test_question_over_500_characters_is_rejected`, `test_question_at_exactly_500_characters_is_accepted`, `tests/api/test_chat.py::test_question_over_the_length_ceiling_returns_422_without_calling_any_provider` (HTTP-layer proof, added after independent review) |
 | AC-2 | 2.1, 2.2 | `test_question_well_under_the_limit_is_accepted_and_stripped` |
 | AC-3 | 3.1, 3.2, 3.3 | `test_classify_scope_logs_the_raw_verdict_when_unrecognized` |
 | AC-4 | 3.2, 3.3 | `test_classify_scope_does_not_log_an_explicit_in_scope_verdict`, `test_classify_scope_does_not_log_an_explicit_out_of_scope_verdict` |
