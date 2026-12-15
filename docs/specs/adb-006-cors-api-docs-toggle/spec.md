@@ -47,9 +47,8 @@ The real origin of the page is not known yet, so it must be configuration, not c
 - **AC-3** *(invariant)* — WHEN a request carries an `Origin` not in `CORS_ALLOWED_ORIGINS`, the
   system SHALL NOT emit `Access-Control-Allow-Origin` for it, on a preflight or a simple request.
 - **AC-4** *(invariant)* — The system SHALL NOT send `Access-Control-Allow-Credentials` on any
-  response. (A wildcard `Access-Control-Allow-Origin: *` is excluded by AC-11, which rejects `*` at
-  startup, so no origin list containing it can exist at runtime.)
-- **AC-5** — The system SHALL allow only the methods `GET`, `POST` and `OPTIONS` in preflight
+  response.
+- **AC-5** — WHERE `CORS_ALLOWED_ORIGINS` is non-empty, the system SHALL allow only the methods `GET`, `POST` and `OPTIONS` in preflight
   responses (`Access-Control-Allow-Methods`), and SHALL reject a preflight from an allowed origin
   that requests any other method or any request header other than `Content-Type` and the
   CORS-safelisted headers (`Accept`, `Accept-Language`, `Content-Language`), by responding `400`.
@@ -59,26 +58,33 @@ The real origin of the page is not known yet, so it must be configuration, not c
   system SHALL include `Access-Control-Allow-Origin` with that origin on it. An unhandled `500`
   is excluded (OQ-5, left to adb-004).
 - **AC-7** *(invariant)* — WHILE `ENABLE_API_DOCS` is unset or false, `GET /docs`, `/redoc` and
-  `/openapi.json` SHALL each return `404`, in the application that production runs (the module-level
-  `app`), not only in apps built by tests.
+  `/openapi.json` SHALL each return `404` in the application as production starts it (the Lambda
+  entrypoint), not only in an application assembled by a test.
 - **AC-8** — WHILE `ENABLE_API_DOCS` is true, `GET /docs`, `/redoc` and `/openapi.json` SHALL each
   return `200`.
 - **AC-9** — `.env.example` SHALL set `ENABLE_API_DOCS=true` and
   `CORS_ALLOWED_ORIGINS=http://localhost:4321`, and the README configuration reference SHALL
-  document both variables, their defaults, and that CORS is handled by the app and not by API Gateway.
+  document both variables and their defaults, and the README's API Gateway deployment step SHALL state
+  that CORS is handled by the app and not by API Gateway.
 - **AC-10** — WHEN `CORS_ALLOWED_ORIGINS` is a comma-separated list, the system SHALL trim
   whitespace around each entry and ignore empty entries (`https://a.com, http://localhost:4321`,
   `https://a.com,,http://localhost:4321` and a trailing comma are all valid); a value that is empty or only whitespace/commas SHALL mean "no origins" (AC-1) (OQ-1).
-- **AC-11** *(invariant)* — IF any entry of `CORS_ALLOWED_ORIGINS` is `*` or is an origin a browser
-  could never send, THEN the application SHALL fail to start with an error that names the setting.
-  An accepted entry is exactly `scheme://host[:port]` where: `scheme` is lowercase `http` or `https`;
-  `host` is lowercase letters, digits, `.` and `-` (no userinfo, no IPv6 brackets); `port`, if present,
-  is 1–65535 digits and is not the scheme's default (`80` for http, `443` for https); there is no
-  path, query, fragment, trailing slash or whitespace inside the entry (OQ-2, OQ-3).
-- **AC-12** — No existing test SHALL fail, and no route other than `/docs`, `/redoc` and
-  `/openapi.json` SHALL change status or body.
-- **AC-13** — IF `ENABLE_API_DOCS` is set to a value that is not a valid boolean (for example empty
-  or `maybe`), THEN the application SHALL fail to start with an error that names the setting,
+- **AC-11** *(invariant)* — IF any entry of `CORS_ALLOWED_ORIGINS` is `*` or does not match the
+  grammar below, THEN the application SHALL fail to start with an error that names the setting. This
+  is also what guarantees `Access-Control-Allow-Origin: *` is never sent, because `*` can never reach
+  the CORS configuration (OQ-2, OQ-3). An accepted entry is exactly `scheme://host[:port]` where:
+  `scheme` is lowercase `http` or `https`; `host` is one or more dot-separated labels, each of
+  lowercase letters, digits and inner hyphens, starting and ending with a letter or digit (no
+  userinfo, no IPv6 brackets, no empty label); `port`, if present, is 1–65535 with no leading zero
+  and is not the scheme's default (`80` for http, `443` for https); there is no path, query,
+  fragment, trailing slash or whitespace in the entry. The grammar is a necessary condition, not a
+  proof that the host exists.
+- **AC-12** — WHILE `CORS_ALLOWED_ORIGINS` is unset or empty and the configuration is valid
+  (AC-11, AC-13), no route other than `/docs`, `/redoc` and `/openapi.json` SHALL change status or
+  body. (With CORS configured, the changes are exactly those AC-2, AC-5 and AC-6 describe.)
+- **AC-13** — IF `ENABLE_API_DOCS` is set to a value that is not one of pydantic's boolean forms
+  (case-insensitive `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off`, `t`/`f`, `y`/`n`; for example
+  empty or `maybe` is not), THEN the application SHALL fail to start with an error that names the setting,
   rather than treating it as off or on.
 
 ## Open questions
@@ -98,7 +104,7 @@ whether a malformed value fails the app at startup or is ignored.
 no credentials it is technically safe, but it opens the API to any origin and contradicts the
 spirit of an explicit allowlist. Accept it, or reject it at startup?
 
-**Decision:** Rejected at startup. The service is an explicit allowlist; `*` is never accepted (AC-4, AC-11).
+**Decision:** Rejected at startup. The service is an explicit allowlist; `*` is never accepted (AC-11).
 
 ### OQ-3 — Origin validation and normalisation — **Closed**
 

@@ -4,7 +4,7 @@
 
 Today:
 
-- `app/main.py` is five lines of wiring: `app = FastAPI(title="AskDimitri Backend")`, the `health`
+- `app/main.py` is a handful of lines of wiring: `app = FastAPI(title="AskDimitri Backend")`, the `health`
   and `chat` routers, and `handler = Mangum(app)`. No middleware, and `docs_url`/`redoc_url`/
   `openapi_url` keep FastAPI's defaults (all on).
 - `app/core/config.py` — `Settings(BaseSettings)` with `env_file=".env"`, `extra="ignore"`, read
@@ -40,16 +40,17 @@ that, for a string, splits on commas, strips, and drops empties (AC-10). `NoDeco
 why a bare `a,b` or an empty value would otherwise crash.
 
 An `after` validator then rejects (AC-11) any entry that is `*` or does not `re.fullmatch`
-`(http|https)://[a-z0-9.-]+(:[0-9]{1,5})?` or fails the extra port rule (1–65535, and not the scheme's
-default `80`/`443`). It raises `ValueError`, which pydantic wraps in a `ValidationError` naming the
+`https?://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:[1-9][0-9]{0,4})?`, or
+fails the extra port rule (at most 65535, and not the scheme's default `80`/`443`). It raises `ValueError`, which pydantic wraps in a `ValidationError` naming the
 field, so the app fails at import (cold start) with the setting named.
 
 *Rejected:* JSON syntax (`["a","b"]`) — contradicts the ticket's comma-separated list and is easy to
 mistype in a Lambda console. *Rejected:* a hand-written parse inside `create_app` — validation would
 live outside `Settings`, where every other `.env` typo is already caught.
 
-The grammar rejects every entry a browser can never send (uppercase, userinfo, IPv6 brackets,
-default ports, trailing `\n`, which `fullmatch` refuses). It does not validate that the host is a
+The grammar rejects the entries a browser can never send that a typo is likely to produce
+(uppercase, userinfo, IPv6 brackets, default ports, leading-zero ports, empty or hyphen-edged labels,
+a trailing `\n`, which `fullmatch` refuses). It does not validate that the host is a
 real domain, so a well-formed but wrong origin such as `https://typo.com` still passes. IPv6 literal
 origins are not supported; if ever needed, the grammar is widened in this one validator.
 
@@ -82,7 +83,7 @@ FastAPI(title=..., docs_url="/docs" if docs else None,
         redoc_url="/redoc" if docs else None, openapi_url="/openapi.json" if docs else None)
 ```
 
-`enable_api_docs: bool = False`; pydantic's strict bool parsing makes an invalid value (empty, `maybe`) a startup `ValidationError` (AC-13), proven by a config test rather than assumed. Disabling `openapi_url` alone already removes `/docs` and `/redoc`
+`enable_api_docs: bool = False`; pydantic's boolean parsing accepts `true/false/1/0/yes/no/on/off/t/f/y/n` (case-insensitive) and makes anything else (empty, `maybe`) a startup `ValidationError` (AC-13); this is documented in the README row and proven by a config test. Note that `on`/`1`/`yes` therefore enable docs. Disabling `openapi_url` alone already removes `/docs` and `/redoc`
 from working, but all three are set explicitly so the 404s do not depend on that coupling. The
 unset default is "off": if AWS-7 forgets the variable, production is safe.
 
@@ -109,8 +110,11 @@ depends on `main` except the Lambda handler and tests.
 | AC-11 | Bad or wildcard origin never starts (this also keeps `*` out of the middleware, so no wildcard response exists) | The `after` validator on `Settings.cors_allowed_origins` | `tests/core/test_config.py`: the enumerated rejected set in `tasks.md` 2.2 raises `ValidationError` naming the field |
 
 **Production-wiring proof for AC-7.** `test_module_level_app_follows_environment` runs
-`python -c` in a subprocess with `cwd=tmp_path` (so no `.env` is read) and an explicit environment,
-once without `ENABLE_API_DOCS` and once with `ENABLE_API_DOCS=true`, importing `app.main.app` and
+`[sys.executable, "-c", ...]` in a subprocess with `cwd=tmp_path` (so no `.env` is read) and an
+explicit minimal environment: `PATH`, `PYTHONPATH` set to the repo root (the project is a virtual uv
+project, not an installed package, so the subprocess cannot otherwise import `app`), plus the variable
+under test. `sys.executable` is the venv interpreter that already has the dependencies. It runs
+twice, once without `ENABLE_API_DOCS` and once with `ENABLE_API_DOCS=true`, importing `app.main.app` and
 requesting the three routes through `TestClient`. A subprocess avoids `importlib.reload` and the
 `lru_cache`/dependency-override state rejected above.
 
@@ -131,9 +135,10 @@ unaffected: no new package imports are introduced.
 - **Shared `app.main` with adb-004 and adb-011.** The ticket asks for serial work. Keeping edits
   confined to `create_app` and its constructor arguments minimises merge conflicts.
 - **Test isolation.** Tests build their own apps via `create_app(Settings(_env_file=None, ...))`, so a
-  developer's local `.env` (which will have `ENABLE_API_DOCS=true`) cannot change results. Tests that
-  build `Settings` also `monkeypatch.delenv` `CORS_ALLOWED_ORIGINS` and `ENABLE_API_DOCS`, because real
-  environment variables outrank the env file and a shell export would otherwise flip them.
+  developer's local `.env` (which will have `ENABLE_API_DOCS=true`) cannot change results. A single
+  autouse fixture in `tests/conftest.py` `monkeypatch.delenv`s `CORS_ALLOWED_ORIGINS` and
+  `ENABLE_API_DOCS` for every test, because real environment variables outrank the env file and a
+  shell export would otherwise flip them; tests that need a value set it explicitly.
 
 ## Rollout & rollback
 
