@@ -45,72 +45,70 @@ not hold.
 
 ## Acceptance criteria
 
-- **AC-1** — WHEN the chat model returns `content` as a `str`, `generate` SHALL return it
-  unchanged. *(Refined by OQ-2 if whitespace-only text is treated as "no text".)*
+- **AC-1** — WHEN the chat model returns `content` as a `str` containing at least one
+  non-whitespace character, `generate` SHALL return it unchanged (not stripped, not altered).
 - **AC-2** — WHEN the chat model returns `content` as a list, `generate` SHALL return the text of
-  its text parts concatenated in list order, where a text part is a block with `"type": "text"` or
-  an element that is itself a `str`. *(Separator and malformed-block handling pending OQ-1, OQ-3.)*
-- **AC-3** — WHEN the list contains blocks that are not text parts, `generate` SHALL ignore them
-  without raising, and the returned text SHALL equal what the text parts alone would produce.
-- **AC-4** — IF the response contains no text (empty string, empty list, or a list with no text
-  parts), THEN `generate` SHALL raise an error rather than return an empty string. *(Error type,
-  whitespace and `None` handling pending OQ-1, OQ-2, OQ-4.)*
-- **AC-5** *(invariant)* — `generate` SHALL return a `str` for every non-raising path; no other
-  type SHALL reach `classify_scope`, `generate_answer` or `ChatResponse.answer`.
+  its text parts concatenated in list order with **no separator**, where a text part is a block with
+  `"type": "text"` and a `str` `"text"` value, or an element that is itself a `str`.
+- **AC-3** — WHEN the list contains elements that are not text parts — blocks of another `type`, or
+  `"type": "text"` blocks whose `"text"` is missing or not a `str` — `generate` SHALL ignore them
+  without raising and without logging, and the returned text SHALL equal what the text parts alone
+  would produce.
+- **AC-4** — IF the resulting text is empty or consists only of whitespace — `content` is `""`,
+  whitespace-only, an empty list, or a list with no text parts — THEN `generate` SHALL raise a
+  provider-local error rather than return a string.
+- **AC-5** *(invariant)* — `generate` SHALL either return a non-blank `str` or raise; no value of
+  any other type, and no blank string, SHALL reach `classify_scope`, `generate_answer` or
+  `ChatResponse.answer`. This includes `content` of an unexpected type (`None`, a dict, a number),
+  which raises the AC-4 error.
 - **AC-6** — WHEN the provider yields list-shaped content, `classify_scope` and `generate_answer`
-  SHALL each produce the same result as they do for the equivalent plain-`str` content (service-level
-  test).
-- **AC-7** *(invariant)* — The change SHALL be confined to `*_provider.py` files; no module outside
+  SHALL each produce the same result as for the equivalent plain-`str` content (service-level test).
+- **AC-7** — IF the classifier's generation has no text, THEN the request SHALL fail through the
+  AC-4 error, not fall back to in-scope; `classify_scope`'s adb-003 fallback for *non-blank*
+  unrecognized verdicts is unchanged.
+- **AC-8** *(invariant)* — The change SHALL be confined to `*_provider.py` files; no module outside
   them imports `boto3`, `botocore`, `langchain*` or `llama_index*`, and `tests/architecture/`
   stays green.
-- **AC-8** — The existing behavior for `str` content SHALL be preserved: the full existing suite
-  stays green with no edits to its current assertions.
+- **AC-9** — The existing behavior for non-blank `str` content SHALL be preserved: the full
+  existing suite stays green with no edits to its current assertions.
 
 ## Open questions
 
-Raised by the blindspot pass; all to be resolved with the requester before planning.
+Raised by the blindspot pass and resolved with the requester before planning.
 
-### OQ-1 — What exactly is raised when no text comes back, and is it translated by adb-004? — **Open**
+### OQ-1 — What is raised when no text comes back? — **Closed**
 
-The ticket recommends a "clear provider error" and says to reuse adb-004's domain errors if they
-exist, else a simple local exception. adb-004's spec is not merged, so its errors
-(`ProviderThrottledError`, `ProviderUnavailableError`) do not exist on `main`; and adb-004's own
-OQ-6 says a *malformed* provider response is **not** translated and surfaces as 500
-("Internal server error."). An empty generation is exactly that class. Decision needed: a local
-exception defined in `bedrock_provider.py` (surfaces as 500 under adb-004, no coupling), or wait and
-reuse an adb-004 type (maps to 503, couples the two tickets' merge order).
+adb-004's domain errors are not on `main`, and its OQ-6 says a malformed provider response surfaces
+as 500, not a translated outage.
 
-### OQ-2 — Does whitespace-only text count as "no text"? — **Open**
+**Decision:** a provider-local exception defined in `bedrock_provider.py`. No coupling to adb-004's
+merge order; under adb-004 it surfaces as the generic 500. Drives AC-4.
 
-`[{"type": "text", "text": "  \n"}]` or `"   "` contains a text part but no usable text. If it
-counts as text, an empty-looking answer reaches the visitor; if not, AC-1 ("`str` unchanged") gains
-an exception. Also decides whether returned text is stripped or kept verbatim.
+### OQ-2 — Does whitespace-only text count as "no text"? — **Closed**
 
-### OQ-3 — Separator between concatenated text blocks, and malformed text blocks — **Open**
+**Decision:** yes. Blank (empty or whitespace-only) text raises. Non-blank text is returned
+verbatim, never stripped. Drives AC-1, AC-4.
 
-Anthropic may split one reply across several text blocks. Joining with `""` is faithful to the
-model's output; `"\n"` or `" "` would insert characters the model did not emit. Separately: a block
-`{"type": "text"}` with no `text` key, or with a non-`str` `text`, is malformed — ignore it like a
-non-text block, or raise?
+### OQ-3 — Separator, and malformed text blocks — **Closed**
 
-### OQ-4 — `content` of an unexpected type (`None`, dict, number) — **Open**
+**Decision:** join with `""` (faithful to the model's output). A `"type": "text"` block lacking a
+`str` `"text"` is treated like a non-text block and ignored. Drives AC-2, AC-3.
 
-The ticket covers `str` and list only. `None` or a bare dict would today pass through to a
-validation error. Should AC-5's "always `str`" invariant make those raise the same no-text error, or
-is that scope creep?
+### OQ-4 — `content` of an unexpected type — **Closed**
 
-### OQ-5 — `classify_scope` with an empty verdict changes behavior — **Open**
+**Decision:** raises the same AC-4 error, so the "always `str` or raise" invariant holds for every
+input. Drives AC-5.
 
-Today an empty classifier answer (`""`) is treated as in-scope by adb-003's deliberate fallback (and
-logged as unrecognized). If AC-4 makes an empty generation raise, an empty classifier verdict now
-fails the whole request instead of falling through to retrieval. Is that the intended outcome, or
-should the classifier path keep its lenient fallback for no-text responses?
+### OQ-5 — Empty classifier verdict changes behavior — **Closed**
 
-### OQ-6 — Should ignored blocks leave a trace? — **Open**
+Previously `""` fell through to in-scope (adb-003 fallback, logged).
 
-Silently dropping non-text blocks could hide, say, a refusal or tool-use block the operator would
-want to know about. Log at DEBUG/WARNING the types of ignored blocks (never their content), or stay
-silent as the ticket implies?
+**Decision:** accepted. A no-text generation is a provider failure on both paths; `classify_scope`
+is not touched. Drives AC-7.
+
+### OQ-6 — Should ignored blocks leave a trace? — **Closed**
+
+**Decision:** no; silent. Non-text blocks (e.g. thinking) are expected, not anomalies. Drives AC-3.
 
 ## Constraints from the repo's own rules
 
