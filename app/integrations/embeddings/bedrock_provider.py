@@ -2,6 +2,9 @@ import json
 
 import boto3
 from botocore.config import Config
+from botocore.exceptions import BotoCoreError, ClientError
+
+from app.integrations.errors import THROTTLING_ERROR_CODES, ProviderThrottledError, ProviderUnavailableError
 
 
 class BedrockEmbeddingProvider:
@@ -46,11 +49,26 @@ class BedrockEmbeddingProvider:
         self._client.close()
 
     def embed(self, text: str) -> list[float]:
-        response = self._client.invoke_model(
-            modelId=self._model_id,
-            body=json.dumps({"inputText": text}),
-            contentType="application/json",
-            accept="application/json",
-        )
-        payload = json.loads(response["body"].read())
+        """Embed `text`, translating transport and service failures into provider errors.
+
+        The `try` covers the network call *and* the body read, because the body is a stream that can
+        time out mid-read. Parsing stays outside it on purpose: a malformed response is a bug, not an
+        outage, and must surface as itself rather than as "unavailable".
+        """
+        try:
+            response = self._client.invoke_model(
+                modelId=self._model_id,
+                body=json.dumps({"inputText": text}),
+                contentType="application/json",
+                accept="application/json",
+            )
+            raw_body = response["body"].read()
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") in THROTTLING_ERROR_CODES:
+                raise ProviderThrottledError("Bedrock throttled the embedding call") from exc
+            raise ProviderUnavailableError("Bedrock embedding call failed") from exc
+        except BotoCoreError as exc:
+            raise ProviderUnavailableError("Bedrock embedding call failed") from exc
+
+        payload = json.loads(raw_body)
         return payload["embedding"]

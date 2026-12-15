@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Proposed |
+| **Status** | Implemented |
 | **Ticket** | [ticket.md](./ticket.md) (adb-004) |
 | **Type** | feature (error contract) |
 | **Related** | adb-002 (closed the timeout half of C2), adb-005 / adb-006 / adb-010 / adb-011 (touch the same files; out of scope here) |

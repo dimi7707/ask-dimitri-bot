@@ -1,7 +1,9 @@
 from types import SimpleNamespace
 
 import pytest
+from botocore.exceptions import ClientError, EndpointConnectionError, NoCredentialsError, ReadTimeoutError
 
+from app.integrations.errors import ProviderThrottledError, ProviderUnavailableError
 from app.integrations.generation import bedrock_provider
 from app.integrations.generation.bedrock_provider import BedrockGenerationProvider
 
@@ -323,3 +325,76 @@ def test_a_failed_chat_model_construction_is_not_memoized(monkeypatch):
 
     assert len(attempts) == 2, "the failure was memoized; the second call never retried"
     assert answer == rebuilt._answer
+
+
+# --- adb-004 provider failures are translated, not leaked ---------------------------------
+
+
+class RaisingChatModel:
+    def __init__(self, error: Exception):
+        self._error = error
+
+    def invoke(self, messages):
+        raise self._error
+
+
+def _generate_with(chat_model):
+    provider = BedrockGenerationProvider(model_id="m", region="us-east-1", chat_model=chat_model, **CALL_CEILING)
+    return provider.generate(system_prompt=SYSTEM_PROMPT, question="¿Qué stack maneja?", context=[])
+
+
+def _client_error(code: str) -> ClientError:
+    return ClientError({"Error": {"Code": code, "Message": "arn:aws:bedrock:secret"}}, "Converse")
+
+
+@pytest.mark.parametrize(
+    "code", ["ThrottlingException", "TooManyRequestsException", "ServiceQuotaExceededException"]
+)
+def test_generate_translates_a_throttling_client_error(code):
+    original = _client_error(code)
+
+    with pytest.raises(ProviderThrottledError) as raised:
+        _generate_with(RaisingChatModel(original))
+
+    assert raised.value.__cause__ is original
+
+
+@pytest.mark.parametrize(
+    "original",
+    [
+        _client_error("AccessDeniedException"),
+        ReadTimeoutError(endpoint_url="https://bedrock"),
+        EndpointConnectionError(endpoint_url="https://bedrock"),
+    ],
+    ids=["service-error", "timeout", "connection"],
+)
+def test_generate_translates_other_client_errors_and_botocore_errors_to_unavailable(original):
+    with pytest.raises(ProviderUnavailableError) as raised:
+        _generate_with(RaisingChatModel(original))
+
+    assert raised.value.__cause__ is original
+
+
+def test_generate_translates_a_botocore_error_raised_while_building_the_chat_model(monkeypatch):
+    original = NoCredentialsError()
+
+    def fail_to_build(**kwargs):
+        raise original
+
+    monkeypatch.setattr(bedrock_provider, "ChatBedrock", fail_to_build)
+    provider = BedrockGenerationProvider(model_id="m", region="us-east-1", **CALL_CEILING)
+
+    with pytest.raises(ProviderUnavailableError) as raised:
+        provider.generate(system_prompt=SYSTEM_PROMPT, question="una", context=[])
+
+    assert raised.value.__cause__ is original
+
+
+def test_a_client_error_with_a_degenerate_response_is_unavailable_not_a_key_error():
+    with pytest.raises(ProviderUnavailableError):
+        _generate_with(RaisingChatModel(ClientError({}, "Converse")))
+
+
+def test_generate_does_not_translate_an_untranslatable_failure():
+    with pytest.raises(ValueError, match="malformed"):
+        _generate_with(RaisingChatModel(ValueError("malformed response")))
