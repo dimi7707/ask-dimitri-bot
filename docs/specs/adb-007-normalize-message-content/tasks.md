@@ -70,7 +70,8 @@ together, 2.2 + 2.3): a thin end-to-end slice (list of text blocks through
       (a process check; not an AC, since no gate can enforce it)
 - [x] 5.4 Run the full suite and confirm it is green at the 1.1 count plus the new tests, with no
       existing assertion edited — **AC-9** (the repo defines no lint command)
-- [x] 5.5 Set the spec Status to `Implemented`, tick the ticket's acceptance criteria and close it
+- [x] 5.5 Set the spec Status to `Implemented`. `ticket.md` stays verbatim as the original request; the
+      live ticket (second brain) is ticked and closed after this PR merges
 
 ---
 

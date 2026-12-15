@@ -2,7 +2,7 @@
 
 ## Context
 
-`BedrockGenerationProvider.generate` (`app/integrations/generation/bedrock_provider.py:74-81`) ends
+`BedrockGenerationProvider.generate` (`app/integrations/generation/bedrock_provider.py:74-81` at spec time) ends
 with `return message.content`. The `GenerationProvider` protocol (`app/integrations/generation/base.py:8`)
 declares `-> str`, and both consumers rely on it:
 
@@ -41,7 +41,7 @@ list of non-text blocks after a model swap; nothing the model wrote reaches a lo
 this route. Under adb-004 it is not
 translated and reaches the generic 500 handler (adb-004 OQ-6: malformed response → 500).
 
-*Rejected:* reusing adb-004's `ProviderUnavailableError` — not yet in code on `main`, it would force a merge
+*Rejected:* reusing adb-004's `ProviderUnavailableError` — not in code at spec time (since landed), it would have forced a merge
 order, and an empty generation is not an outage. *Rejected:* a base `ProviderError` — adb-004
 already rejected one because nothing would catch it. *Rejected:* returning `""` — the symptom is
 the ticket's very problem moved one layer down.
@@ -103,7 +103,7 @@ it is verified by reading the implementing PR's file list (task 5.3), and no new
 
 ## Rollout & rollback
 
-No flag, no migration. adb-004's spec is merged to `main` (its code is not); its plan reads
+No flag, no migration. adb-004 has since merged (code included); its plan reads
 `message.content` *outside* the `try` that translates provider failures. That placement is a
 constraint on both merge orders: `_extract_text` must stay outside any such `try`, or
 `EmptyGenerationError` would be mistranslated as an outage. With it respected, there is no ordering
