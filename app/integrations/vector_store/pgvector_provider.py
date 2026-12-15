@@ -2,8 +2,10 @@ import uuid
 from contextlib import contextmanager
 
 from sqlalchemy import create_engine, delete, select
+from sqlalchemy.exc import OperationalError, TimeoutError as PoolTimeoutError
 from sqlmodel import Session
 
+from app.integrations.errors import ProviderUnavailableError
 from app.integrations.vector_store.base import EmbeddedChunk, RetrievedChunk
 from app.models.documents import Document, DocumentChunk
 
@@ -78,8 +80,14 @@ class PgVectorStoreProvider:
         distance = DocumentChunk.embedding.cosine_distance(query_embedding)
         statement = select(DocumentChunk, distance.label("distance")).order_by(distance).limit(top_k)
 
-        with self._session() as session:
-            rows = session.exec(statement).all()
+        # Only `OperationalError` (the database is unreachable or dropped the connection) and the
+        # pool's `TimeoutError` (every connection busy past `pool_timeout`) are outages. Anything
+        # else, a `ProgrammingError` from a schema bug included, is a defect and stays a 500.
+        try:
+            with self._session() as session:
+                rows = session.exec(statement).all()
+        except (OperationalError, PoolTimeoutError) as exc:
+            raise ProviderUnavailableError("Vector store query failed") from exc
 
         return [
             RetrievedChunk(

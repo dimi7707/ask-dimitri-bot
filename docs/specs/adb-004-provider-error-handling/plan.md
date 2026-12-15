@@ -18,9 +18,8 @@ Today (`main` at 3440d2f):
 - Nova models route through `ChatBedrock._as_converse` (`chat_models/bedrock.py:1121-1128`), whose
   error handling is `_handle_bedrock_error` in `chat_models/bedrock_converse.py` (~`:2222-2250`):
   it appears to re-raise the original `ClientError`, except an `AccessDeniedException` whose message
-  contains "InvokeTool", which becomes a `ValueError` (and so a 500). This was read, not executed;
-  task 1.3 is the confirmation, and until it runs nothing here asserts that a `ClientError` reaches
-  `BedrockGenerationProvider.generate` unchanged.
+  contains "InvokeTool", which becomes a `ValueError` (and so a 500). Task 1.3 executed this with a stubbed
+  runtime client: a throttling `ClientError` reaches the caller of `ChatBedrock.invoke` unchanged.
 - `tests/architecture/test_integration_boundaries.py` forbids `boto3`/`botocore`/`langchain*`/
   `llama_index*` imports in any file under `app/` or `ingestion/` that is not
   `<integrations subdir>/*_provider.py`.

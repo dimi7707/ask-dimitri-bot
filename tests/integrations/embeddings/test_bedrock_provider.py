@@ -2,11 +2,13 @@ import io
 import json
 
 import pytest
+from botocore.exceptions import ClientError, EndpointConnectionError, ReadTimeoutError
 
 from app.core.config import Settings
 from app.integrations.embeddings import bedrock_provider
 from app.integrations.embeddings import factory as embeddings_factory
 from app.integrations.embeddings.bedrock_provider import BedrockEmbeddingProvider
+from app.integrations.errors import ProviderThrottledError, ProviderUnavailableError
 
 # The call ceiling is a required constructor argument — the defaults live in `Settings`, not in the
 # provider — so these tests supply values of their own rather than restating the production ones.
@@ -151,3 +153,82 @@ def test_the_call_ceiling_flows_from_the_environment_to_the_client(monkeypatch):
 
     assert captured["config"].read_timeout == 11
     assert captured["config"].retries["total_max_attempts"] == 4
+
+
+# --- adb-004 provider failures are translated, not leaked ---------------------------------
+
+
+class RaisingBedrockRuntimeClient:
+    def __init__(self, error: Exception):
+        self._error = error
+
+    def invoke_model(self, **kwargs):
+        raise self._error
+
+
+def _provider_with(client) -> BedrockEmbeddingProvider:
+    return BedrockEmbeddingProvider(model_id="m", region="us-east-1", client=client, **CALL_CEILING)
+
+
+def _client_error(code: str | None) -> ClientError:
+    return ClientError({"Error": {"Code": code, "Message": "arn:aws:bedrock:secret"}}, "InvokeModel")
+
+
+@pytest.mark.parametrize(
+    "code", ["ThrottlingException", "TooManyRequestsException", "ServiceQuotaExceededException"]
+)
+def test_embed_translates_a_throttling_client_error(code):
+    original = _client_error(code)
+
+    with pytest.raises(ProviderThrottledError) as raised:
+        _provider_with(RaisingBedrockRuntimeClient(original)).embed("hello")
+
+    assert raised.value.__cause__ is original
+
+
+@pytest.mark.parametrize(
+    "original",
+    [
+        _client_error("AccessDeniedException"),
+        ReadTimeoutError(endpoint_url="https://bedrock"),
+        EndpointConnectionError(endpoint_url="https://bedrock"),
+    ],
+    ids=["service-error", "timeout", "connection"],
+)
+def test_embed_translates_other_client_errors_and_botocore_errors_to_unavailable(original):
+    with pytest.raises(ProviderUnavailableError) as raised:
+        _provider_with(RaisingBedrockRuntimeClient(original)).embed("hello")
+
+    assert raised.value.__cause__ is original
+
+
+def test_embed_translates_a_failure_while_reading_the_response_body():
+    original = ReadTimeoutError(endpoint_url="https://bedrock")
+
+    class TimingOutBody:
+        def read(self):
+            raise original
+
+    class Client:
+        def invoke_model(self, **kwargs):
+            return {"body": TimingOutBody()}
+
+    with pytest.raises(ProviderUnavailableError) as raised:
+        _provider_with(Client()).embed("hello")
+
+    assert raised.value.__cause__ is original
+
+
+def test_a_client_error_with_a_degenerate_response_is_unavailable_not_a_key_error():
+    original = ClientError({}, "InvokeModel")
+
+    with pytest.raises(ProviderUnavailableError) as raised:
+        _provider_with(RaisingBedrockRuntimeClient(original)).embed("hello")
+
+    assert raised.value.__cause__ is original
+
+
+@pytest.mark.parametrize("body, error", [(b"not json", json.JSONDecodeError), (b"{}", KeyError)])
+def test_embed_does_not_translate_a_malformed_response(body, error):
+    with pytest.raises(error):
+        _provider_with(FakeBedrockRuntimeClient(body)).embed("hello")

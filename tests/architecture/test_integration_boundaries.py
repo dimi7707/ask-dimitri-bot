@@ -84,3 +84,51 @@ def test_ingestion_does_not_resolve_providers_through_the_api_dependency_layer()
         "ingestion/ must build its own providers at its entry point rather than resolving them "
         "through the API dependency layer:\n" + "\n".join(violations)
     )
+
+
+DOMAIN_ERROR_NAMES = {"ProviderThrottledError", "ProviderUnavailableError"}
+
+
+def _domain_raises_without_a_cause(source: str, filename: str) -> list[str]:
+    """Describe every direct `raise ProviderXError(...)` that has no `from <something>` chained to it.
+
+    Deliberately narrow: it sees `raise Name(...)` and `raise Name` only. An attribute-form raise
+    (`errors.ProviderUnavailableError(...)`), an aliased import, a raise through a helper, and a
+    `from <expression>` that is not the caught exception all pass it. It is a backstop for a
+    forgotten `from`; that the cause is the *right* one is proven by each provider's own
+    `__cause__ is original` tests.
+    """
+    problems = []
+    for node in ast.walk(ast.parse(source, filename=filename)):
+        if not isinstance(node, ast.Raise) or node.exc is None:
+            continue
+        raised = node.exc.func if isinstance(node.exc, ast.Call) else node.exc
+        if not (isinstance(raised, ast.Name) and raised.id in DOMAIN_ERROR_NAMES):
+            continue
+        cause = node.cause
+        if cause is None or (isinstance(cause, ast.Constant) and cause.value is None):
+            problems.append(f"{filename}:{node.lineno}: raise {raised.id} without a cause")
+    return problems
+
+
+def test_every_domain_error_raised_in_a_provider_chains_its_cause():
+    violations = []
+    for source_path in sorted((REPO_ROOT / "app" / "integrations").rglob("*_provider.py")):
+        violations += _domain_raises_without_a_cause(
+            source_path.read_text(), str(source_path.relative_to(REPO_ROOT))
+        )
+
+    assert not violations, "Domain errors must be raised `from` the SDK exception they translate:\n" + "\n".join(
+        violations
+    )
+
+
+def test_the_cause_gate_flags_a_bare_raise_and_a_from_none_and_accepts_a_chained_one():
+    """A gate that cannot fail is not one, so prove the scanner rejects what it claims to."""
+    bare = "def f():\n    raise ProviderUnavailableError('x')\n"
+    from_none = "def f():\n    raise ProviderThrottledError('x') from None\n"
+    chained = "def f(exc):\n    raise ProviderUnavailableError('x') from exc\n"
+
+    assert _domain_raises_without_a_cause(bare, "bare.py")
+    assert _domain_raises_without_a_cause(from_none, "from_none.py")
+    assert not _domain_raises_without_a_cause(chained, "chained.py")

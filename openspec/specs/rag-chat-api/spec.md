@@ -21,6 +21,21 @@ The system SHALL expose `POST /chat` accepting a JSON body with a `question` str
 - **WHEN** a client sends `POST /chat` with a `question` longer than 500 characters
 - **THEN** the response is HTTP 422 with a validation error, and no retrieval or generation call is made
 
+### Requirement: Provider failure responses
+The system SHALL answer a failure of the embeddings, generation or vector-store provider on `POST /chat` with a short, generic JSON error whose status reflects the class of failure, and SHALL log the failure detail instead of returning it. Each body is exactly `{"detail": <fixed string>}`: it SHALL NOT contain SDK exception text, model identifiers or ARNs, a database connection string, a traceback, or any part of the question, and a 429 SHALL carry no `Retry-After` header.
+
+#### Scenario: Bedrock throttling returns 429
+- **WHEN** the embeddings or generation provider fails because Bedrock returned `ThrottlingException`, `TooManyRequestsException` or `ServiceQuotaExceededException`
+- **THEN** the response is HTTP 429 with body `{"detail": "Too many requests, please try again shortly."}`
+
+#### Scenario: Any other upstream failure returns 503
+- **WHEN** a provider fails with a non-throttling service error, a timeout, a connection error, missing credentials, a database operational error, or database pool exhaustion
+- **THEN** the response is HTTP 503 with body `{"detail": "Service temporarily unavailable."}`
+
+#### Scenario: An unexpected exception returns 500
+- **WHEN** an unhandled exception other than a request-validation error or an `HTTPException` escapes a route
+- **THEN** the response is HTTP 500 with body `{"detail": "Internal server error."}`, and the exception detail is logged at ERROR level
+
 ### Requirement: Similarity-threshold hallucination guard
 The system SHALL compare the best similarity score among retrieved chunks against the `SIMILARITY_THRESHOLD` environment variable (default `0.6`). If the best score is below the threshold, the system SHALL NOT pass any retrieved chunk to the LLM as context, and SHALL respond that it does not have that information instead of generating a context-grounded answer.
 

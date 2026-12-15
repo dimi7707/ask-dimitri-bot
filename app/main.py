@@ -6,6 +6,7 @@ from fastapi import FastAPI
 from mangum import Mangum
 
 from app.api import deps
+from app.api.errors import register_exception_handlers
 from app.api.routes import chat, health
 
 logger = logging.getLogger(__name__)
@@ -28,6 +29,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
 
 
 app = FastAPI(title="AskDimitri Backend", lifespan=lifespan)
+register_exception_handlers(app)
 app.include_router(health.router)
 app.include_router(chat.router)
 
