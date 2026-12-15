@@ -28,7 +28,8 @@ class FakeBedrockClient:
 
 
 class FakeChatModel:
-    def __init__(self, answer: str = "Dimitri trabaja con Python y AWS."):
+    def __init__(self, answer: object = "Dimitri trabaja con Python y AWS."):
+        # Typed `object` on purpose: `message.content` is a `str` for Nova but may be a list of blocks.
         self._answer = answer
         self.last_messages = None
         # Mirrors `ChatBedrock`, which assigns both: `client` for `bedrock-runtime` and
@@ -63,6 +64,27 @@ def test_generate_returns_the_chat_model_answer():
     )
 
     assert answer == "Dimitri trabaja con Python y AWS."
+
+
+def _provider_returning(content: object) -> BedrockGenerationProvider:
+    return BedrockGenerationProvider(
+        model_id="amazon.nova-micro-v1:0",
+        region="us-east-1",
+        chat_model=FakeChatModel(answer=content),
+        **CALL_CEILING,
+    )
+
+
+def _generate(provider: BedrockGenerationProvider) -> str:
+    return provider.generate(system_prompt=SYSTEM_PROMPT, question="¿Qué stack usa?", context=[])
+
+
+def test_generate_concatenates_text_blocks_in_order_with_no_separator():
+    provider = _provider_returning(
+        [{"type": "text", "text": "Dimitri trabaja "}, {"type": "text", "text": "con Python."}]
+    )
+
+    assert _generate(provider) == "Dimitri trabaja con Python."
 
 
 def test_generate_sends_the_system_prompt_and_the_question():

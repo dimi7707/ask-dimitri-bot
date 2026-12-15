@@ -8,6 +8,15 @@ from app.integrations.errors import THROTTLING_ERROR_CODES, ProviderThrottledErr
 NO_CONTEXT_PLACEHOLDER = "(no se recuperó contexto para esta pregunta)"
 
 
+def _extract_text(content: object) -> str:
+    """Reduce `message.content` to the plain text the `GenerationProvider` contract promises."""
+    if isinstance(content, str):
+        return content
+    return "".join(
+        block["text"] for block in content if isinstance(block, dict) and block.get("type") == "text"
+    )
+
+
 class BedrockGenerationProvider:
     def __init__(
         self,
@@ -94,7 +103,7 @@ class BedrockGenerationProvider:
             raise ProviderUnavailableError("Bedrock generation call failed") from exc
         except BotoCoreError as exc:
             raise ProviderUnavailableError("Bedrock generation call failed") from exc
-        return message.content
+        return _extract_text(message.content)
 
     def _get_chat_model(self):
         """Build the Bedrock client on first use, then reuse it.
