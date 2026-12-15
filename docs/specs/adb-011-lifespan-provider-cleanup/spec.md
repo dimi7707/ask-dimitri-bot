@@ -35,19 +35,18 @@ today.
 
 ## Acceptance criteria
 
-- **AC-1** — WHEN the application shuts down after having served traffic, the system SHALL close
-  every cached provider and leave every provider cache empty — including when closing one of them
-  fails with an error (AC-3 governs what is reported). An interrupt or process-exit request during
-  release is the one exception (see AC-3).
+- **AC-1** — WHERE the runtime delivers an ASGI lifespan shutdown (uvicorn, `docker compose`, the
+  test client), WHEN the application shuts down after having served traffic, the system SHALL close
+  every provider it built and discard it, so none stays held — including when closing one of them
+  fails with an error (AC-3 governs what is reported). AC-5 is the sole exception: Lambda never
+  delivers that shutdown.
 - **AC-2** *(invariant)* — WHEN the application starts, the system SHALL NOT construct any provider
-  (embedder, vector store or generator): the provider caches are as empty after startup as before.
-- **AC-3** — IF releasing providers fails with an error during shutdown, THEN the system SHALL log
-  the failure at **ERROR** level, with its traceback, and SHALL NOT propagate it, so shutdown
-  completes. An interrupt or process-exit request (`KeyboardInterrupt`, `SystemExit`) is not an
-  error: it is not suppressed and is not logged as a release failure, matching `reset_providers()`'s
-  own documented bound.
+  (embedder, vector store or generator): none exists until the first request needs it.
+- **AC-3** — WHERE the runtime delivers an ASGI lifespan shutdown, IF releasing providers fails with
+  an error, THEN the system SHALL log the failure at **ERROR** level, with its traceback, and SHALL
+  NOT propagate it, so shutdown completes.
 - **AC-4** — The system SHALL leave every route, status code and response body unchanged in
-  behavior.
+  behavior, including for a request served while the lifespan is active.
 - **AC-5** *(invariant)* — WHILE the application runs under AWS Lambda, the
   system SHALL NOT release the cached providers between invocations: a warm invocation reuses the
   providers the previous one built, and no provider's connections are released between invocations.

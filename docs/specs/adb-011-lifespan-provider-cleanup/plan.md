@@ -42,10 +42,10 @@ test replaces the single definition rather than a second binding in `main`. `log
 logs ERROR with the traceback (OQ-3); an `ExceptionGroup` from several failures is logged whole.
 
 The `except` is bound to `Exception`, matching `reset_providers()`'s own documented bound: a
-`KeyboardInterrupt` or `SystemExit` during shutdown means stop now and is allowed through. This is
-the carve-out written into spec AC-3 (and the matching exception in AC-1), not a silent deviation;
-it is deliberately untested, since forcing a `BaseException` through an async lifespan only tests
-the interpreter.
+`KeyboardInterrupt` or `SystemExit` during shutdown means stop now and is allowed through. This
+mirrors `reset_providers()`'s own documented bound and is a design note, not an acceptance criterion:
+it is deliberately untested, since forcing a `BaseException` through an async lifespan only tests the
+interpreter.
 
 *Rejected:* `@app.on_event("shutdown")` — deprecated in FastAPI/Starlette in favor of lifespan.
 Calling `reset_providers()` from a signal handler — bypasses the server's own ordering and does not
@@ -81,7 +81,7 @@ Per the ticket's out-of-scope list. `app/api/deps.py` is read, not edited.
 |---|---|---|
 | App entry | `app/main.py` | Add module logger and `lifespan`; pass `lifespan=` to `FastAPI(...)`; `Mangum(app, lifespan="off")`. |
 | Tests | `tests/api/test_lifespan.py` (new) | AC-1, 2, 3, 5, 6 as behavior tests, including a provider whose real `close()` raises and a two-failure case. |
-| Capability spec | `openspec/specs/provider-lifecycle/spec.md` | Add requirement *Cached providers are released on application shutdown, and not between Lambda invocations* with scenarios for AC-1, AC-3, AC-5. |
+| Capability spec | `openspec/specs/provider-lifecycle/spec.md` | Add requirement *Cached providers are released on application shutdown, and not between Lambda invocations* with scenarios for AC-1, AC-3, AC-5. The AC-1 and AC-3 scenarios are scoped, as the ACs are, to runtimes that deliver an ASGI lifespan shutdown (not Lambda). |
 
 Dependency direction assumed: `app.main` → `app.api.deps` (already true transitively through the
 routers). `app.api.deps` does not import `app.main`. No new edge in the layering, and no import of a
@@ -95,7 +95,7 @@ rebases.
 
 | AC | Invariant | Chokepoint | Proof |
 |---|---|---|---|
-| AC-2 | Startup constructs no provider | The pre-`yield` half of `lifespan` in `app/main.py`, which contains no code | `tests/api/test_lifespan.py::test_starting_the_app_constructs_no_provider` — enter `TestClient(app)` with counting factories, assert zero constructions and every `cache_info().currsize == 0` while inside the context |
+| AC-2 | Startup constructs no provider | The pre-`yield` half of `lifespan` in `app/main.py`, which contains no code | `tests/api/test_lifespan.py::test_starting_the_app_constructs_no_provider` — enter `TestClient(app)` with counting factories, assert zero constructions and every `cache_info().currsize == 0` while inside the context. Limit, accepted: counting happens on the factory names `deps` binds, so a startup that imported a factory directly would escape it; the empty pre-`yield` half is the real chokepoint and is reviewed as such |
 | AC-5 | Lambda never releases between invocations | The `lifespan="off"` argument of `Mangum(...)` in `app/main.py` | `tests/api/test_lifespan.py::test_a_warm_lambda_invocation_reuses_the_previous_providers` — call `app.main.handler` twice with an API Gateway event, assert the same provider instances served both and no `close()` ran between them |
 
 Each invariant has one chokepoint. AC-5's proof asserts behavior (instances reused, nothing closed),
@@ -124,7 +124,7 @@ behavior tests.
 
 ## Rollout & rollback
 
-No flag, no migration, no ordering constraint. Revert is the single commit touching `app/main.py`.
+No flag, no migration, no ordering constraint. Tasks 2.3 and 3.2 land in one PR and revert together. Reverting the lifespan alone is safe; reverting only `lifespan="off"` while the lifespan stays would reintroduce per-invocation release in Lambda, so never do that.
 Post-deploy signal: in Lambda, nothing observable changes (requests, latency, connection counts on a
 warm environment). Locally, stopping `uvicorn` with Ctrl-C produces no error and, if a provider's
 `close()` fails, one ERROR record with a traceback. In Lambda there is no shutdown log to expect.

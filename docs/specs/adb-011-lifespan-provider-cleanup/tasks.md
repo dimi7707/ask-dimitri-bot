@@ -32,8 +32,9 @@ release share one new file, `tests/api/test_lifespan.py`.
       only by also exiting the context.
 
       - `test_shutdown_closes_every_cached_provider_and_empties_the_caches` — **AC-1**: inside
-        `with TestClient(app) as client`, serve one `/chat` request; after exit assert every spy
-        provider was closed once and every `cache_info().currsize == 0`
+        `with TestClient(app) as client`, serve one `/chat` request and assert its status and body equal
+        the no-lifespan response (**AC-4**'s proof); after exit assert every spy provider was closed
+        once and every `cache_info().currsize == 0`
       - `test_starting_the_app_constructs_no_provider` — **AC-2**: on entering the context, assert zero
         constructions and every `currsize == 0`
       - `test_shutdown_with_no_traffic_constructs_nothing_and_does_not_raise` — **AC-6**: enter and
@@ -58,7 +59,7 @@ release share one new file, `tests/api/test_lifespan.py`.
 
 - [ ] 4.1 `openspec/specs/provider-lifecycle/spec.md`: add requirement *Cached providers are released
       on application shutdown, and not between Lambda invocations* with scenarios for AC-1 (shutdown
-      releases), AC-3 (a failing release does not block shutdown) and AC-5 (warm invocation reuses
+      releases), AC-3 (a failing release does not block shutdown; AC-1 and AC-3 scenarios scoped to runtimes that deliver an ASGI lifespan shutdown, not Lambda) and AC-5 (warm invocation reuses
       providers) — keeps the capability spec from going stale the moment this ships, per
       `docs/specs/README.md`
 
@@ -87,6 +88,6 @@ release share one new file, `tests/api/test_lifespan.py`.
 | AC-1 | 3.1, 3.2 | `test_shutdown_closes_every_cached_provider_and_empties_the_caches`, `test_a_provider_whose_close_raises_is_logged_and_every_cache_is_still_emptied` |
 | AC-2 | 3.1, 3.2 | `test_starting_the_app_constructs_no_provider` |
 | AC-3 | 3.1, 3.2 | `test_a_failing_release_is_logged_and_does_not_propagate`, `test_a_provider_whose_close_raises_…`, `test_two_failing_closes_are_logged_once_and_do_not_propagate` |
-| AC-4 | 5.2 | the existing suite, unchanged and green |
+| AC-4 | 3.1, 5.2 | the in-context `/chat` assertion in the AC-1 test, plus the existing suite unchanged and green |
 | AC-5 | 2.2, 2.3, 3.3 | `test_a_warm_lambda_invocation_reuses_the_previous_providers` |
 | AC-6 | 3.1, 3.2 | `test_shutdown_with_no_traffic_constructs_nothing_and_does_not_raise` |
