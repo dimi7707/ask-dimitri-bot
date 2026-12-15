@@ -29,8 +29,16 @@ that finally emits it. Merge after adb-004 or rebase (OQ-8).
       - `test_configure_is_idempotent` — **AC-8**, calling twice yields one handler and one line
         per record
       - `test_log_level_is_applied` and `test_level_above_info_suppresses_info_records` — **AC-8**
-      - `test_invalid_log_level_falls_back_to_info_and_warns` — **AC-8**
+      - `test_invalid_log_level_falls_back_to_info_and_warns` — **AC-8**, parametrized over
+        `verbose`, empty, `20`, `WARN`; the warning is itself valid JSON
+      - `test_log_level_is_case_insensitive` — **AC-8** (`info`, `Debug`)
+      - `test_formatter_drops_unlisted_and_mistyped_fields` — **AC-5**
+      - `test_third_party_loggers_stay_at_warning_when_log_level_is_debug` — **AC-5**
 - [ ] 2.4 `tests/core/test_config.py::test_log_level_defaults_to_info_and_reads_env` — **AC-8**
+
+- [ ] 2.5 `app/services/generation.py`: truncate the logged raw verdict to 40 characters —
+      **AC-5**; update adb-003's `tests/services/test_generation.py` assertion and add
+      `test_unrecognized_verdict_is_truncated_to_40_characters`
 
 ## 3. Request id, end to end
 
@@ -38,6 +46,9 @@ that finally emits it. Merge after adb-004 or rebase (OQ-8).
       from `scope["aws.context"]`, else `uuid4().hex`; reset in `finally`) — **AC-6**
 - [ ] 3.2 `app/main.py`: call `configure_logging(get_settings().log_level)` and
       `app.add_middleware(RequestIdMiddleware)` — **AC-6/AC-8**
+- [ ] 3.4 `tests/conftest.py` (or `tests/api/conftest.py`): autouse fixture saving and restoring
+      root-logger handlers/level, the `app` logger and the pinned third-party loggers, since
+      `app.main` configures logging at import — **AC-8**
 - [ ] 3.3 New `tests/api/test_chat_logging.py` (first half; shared fixture capturing records with
       the real filter + formatter attached):
       - `test_all_records_of_a_request_share_one_request_id` — **AC-6**, includes the
@@ -48,6 +59,9 @@ that finally emits it. Merge after adb-004 or rebase (OQ-8).
       - `test_health_records_carry_a_request_id` — **AC-6** (OQ-7, app-wide)
       - `test_request_id_is_not_returned_to_the_client` — **AC-6/AC-9**, no id header in the
         response
+      - `test_request_id_falls_back_to_hex_uuid_without_lambda_context` — **AC-6**, also when
+        `aws.context` is `None`; asserts 32 lowercase hex characters
+      - `test_request_id_is_reset_after_the_request` — **AC-6**
 
 ## 4. The summary object
 
@@ -55,11 +69,12 @@ that finally emits it. Merge after adb-004 or rebase (OQ-8).
       `stage(name)` timing context manager over `time.perf_counter`, `emit()` building the dict
       from non-`None` fields only — **AC-1/AC-2/AC-3/AC-5**
 - [ ] 4.2 New `tests/services/test_request_summary.py`:
-      - `test_summary_has_exactly_the_documented_fields` — **AC-5**, asserts the closed set of
-        field names (a new free-text field fails here)
+      - `test_summary_has_exactly_the_documented_fields` — **AC-2/AC-5**, asserts the literal key set
+        of `plan.md`'s "Summary record shape" (equal to `SUMMARY_FIELD_TYPES`)
       - `test_stage_records_elapsed_milliseconds` — **AC-2**, with a patched clock
       - `test_unrun_stages_and_retrieval_fields_are_absent_not_null` — **AC-2/AC-3**
-      - `test_emit_logs_one_info_record_named_chat_request` — **AC-1**
+      - `test_emit_logs_one_info_record_named_chat_request` — **AC-1**, also asserts the logger
+        name `app.services.request_summary` and that `latency_ms` is the handler-to-emit span
 
 ## 5. Wire the route
 
@@ -73,14 +88,22 @@ that finally emits it. Merge after adb-004 or rebase (OQ-8).
         **AC-4**, one each; the scope-guard one asserts `best_score`, `chunks_retrieved`,
         `chunks_over_threshold`, `similarity_threshold`, `retrieval_ms`, `generation_ms` are absent
         (**AC-3**); the threshold-guard one asserts `generation_ms` is absent and
-        `chunks_over_threshold == 0` (**AC-2**)
-      - `test_each_completed_request_emits_exactly_one_summary` — **AC-1**, over all three paths
-      - `test_provider_failure_emits_no_summary` — **AC-1**, a fake that raises
+        `chunks_over_threshold == 0` (**AC-3**)
+      - `test_each_completed_request_emits_exactly_one_summary` — **AC-1**, over all three paths;
+        `test_level_above_info_suppresses_the_summary` — **AC-1/AC-8** (the stated exception)
+      - `test_provider_failure_emits_no_summary` — **AC-1**, parametrized over a failing classifier,
+        retrieval and generation
+      - `test_empty_retrieval_logs_best_score_zero` — **AC-3/AC-4**, `best_score == 0.0` present,
+        `chunks_retrieved == 0`, `threshold_guard`
+      - `test_best_score_equal_to_threshold_is_generation` — **AC-4**, `chunks_over_threshold >= 1`
       - `test_summary_contains_the_required_fields_and_valid_json` — **AC-2**
       - `test_summary_is_independent_of_include_debug_context` — **AC-7**, same request with the
         flag on and off, records equal after dropping `request_id`, `timestamp` and latencies
       - `test_no_log_contains_question_or_chunk_text` — **AC-5**, sentinel question and chunk text,
-        all three paths, every captured record including `exc_text`
+        all three paths, a fake classifier that echoes the question as its verdict, run at
+        `LOG_LEVEL=DEBUG`, every captured record including `exc_text`
+      - `test_response_headers_and_body_match_the_pre_change_shape` — **AC-9**, header names and body
+        keys equal the baseline set
 - [ ] 5.3 Confirm `tests/api/test_chat.py` passes unmodified — **AC-9**
 
 ## 6. Verify nothing else regressed
@@ -91,7 +114,8 @@ that finally emits it. Merge after adb-004 or rebase (OQ-8).
 - [ ] 6.2 Run the full suite and confirm it is green at the baseline count plus the new tests;
       lint clean
 - [ ] 6.3 Local smoke: run the app, `POST /chat` once, check one JSON `chat_request` line on stdout
-- [ ] 6.4 Tick the ticket's acceptance criteria and mark `spec.md` Status `Implemented`
+- [ ] 6.4 Mark `spec.md` Status `Implemented` and tick these tasks; `ticket.md` stays verbatim
+      (the ticket's own checklist is closed in the second brain after merge)
 
 ---
 
@@ -106,12 +130,12 @@ lint clean. Post-deploy (outside the PR): the Logs Insights check in `plan.md` r
 
 | AC | Task | Test that proves it |
 |---|---|---|
-| AC-1 | 4.1, 5.1 | `test_each_completed_request_emits_exactly_one_summary`, `test_provider_failure_emits_no_summary`, `test_emit_logs_one_info_record_named_chat_request` |
+| AC-1 | 4.1, 5.1 | `test_each_completed_request_emits_exactly_one_summary`, `test_level_above_info_suppresses_the_summary`, `test_provider_failure_emits_no_summary`, `test_emit_logs_one_info_record_named_chat_request` |
 | AC-2 | 4.1, 5.1 | `test_summary_contains_the_required_fields_and_valid_json`, `test_stage_records_elapsed_milliseconds`, `test_unrun_stages_and_retrieval_fields_are_absent_not_null` |
 | AC-3 | 4.1, 5.1 | `test_scope_guard_summary`, `test_threshold_guard_summary`, `test_generation_summary` |
 | AC-4 | 5.1 | the three `*_summary` tests |
-| AC-5 | 4.1, 5.1 | `test_no_log_contains_question_or_chunk_text`, `test_summary_has_exactly_the_documented_fields` |
-| AC-6 | 2.2, 3.1, 3.2 | the five request-id tests in 3.3 |
+| AC-5 | 2.2, 2.5, 4.1, 5.1 | `test_formatter_drops_unlisted_and_mistyped_fields`, `test_third_party_loggers_stay_at_warning_when_log_level_is_debug`, `test_unrecognized_verdict_is_truncated_to_40_characters`, `test_no_log_contains_question_or_chunk_text` |
+| AC-6 | 2.2, 3.1, 3.2 | the request-id tests in 3.3 |
 | AC-7 | 5.1 | `test_summary_is_independent_of_include_debug_context` |
 | AC-8 | 2.1, 2.2, 3.2 | the `test_logging_config.py` tests, `test_log_level_defaults_to_info_and_reads_env` |
-| AC-9 | 5.1, 5.3 | `tests/api/test_chat.py` unmodified, `test_request_id_is_not_returned_to_the_client` |
+| AC-9 | 5.1, 5.3 | `tests/api/test_chat.py` unmodified, `test_response_headers_and_body_match_the_pre_change_shape`, `test_request_id_is_not_returned_to_the_client` |

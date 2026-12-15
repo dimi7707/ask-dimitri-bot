@@ -22,9 +22,13 @@ On `main` (3440d2f):
 
 A ~30-line `logging.Formatter` subclass emits one JSON object per record: `timestamp`, `level`,
 `logger`, `message`, `request_id` when present, plus the keys of an optional `fields` dict attached
-via `extra={"fields": {...}}`; an exception is serialized into `exception`. Rejected:
-`python-json-logger` / `structlog` — a dependency (and a Lambda package-size cost) for something
-this small, and the closed field set matters for AC-5.
+via `extra={"fields": {...}}`; an exception is serialized into `exception`. The `fields` channel is
+an **allow-list**: `SUMMARY_FIELD_TYPES` in `logging_config.py` maps each permitted key to a type
+(`answered_by`, `language`: `str` ≤ 16 chars; `in_scope`: `bool`; `best_score`,
+`similarity_threshold`, `latency_ms`, `classifier_ms`, `retrieval_ms`, `generation_ms`: `float`;
+`chunks_retrieved`, `chunks_over_threshold`: `int`). Any other key, or a value of the wrong type or
+over-length, is dropped by the formatter. Rejected: `python-json-logger` / `structlog` — a
+dependency (and a Lambda package-size cost) for something this small, and we need the allow-list.
 
 ### `request_id` lives in a `ContextVar`, set by a pure-ASGI middleware
 
@@ -38,8 +42,11 @@ service signature, including `classify_scope`, to carry it).
 
 ### Configure logging by adapting the existing root handler
 
-`configure_logging()` reads `LOG_LEVEL`, sets the root level (invalid → `INFO` + a warning, AC-8).
-If the root logger already has handlers (Lambda), it sets our formatter and filter **on those
+`configure_logging()` reads `LOG_LEVEL` and sets it on the `app` logger only (valid:
+`DEBUG|INFO|WARNING|ERROR|CRITICAL`, case-insensitive; else `INFO` + a warning emitted **after** the
+handler is attached so it is JSON, AC-8). It pins `botocore`, `boto3`, `urllib3`, `httpx`,
+`langchain`, `llama_index` and `sqlalchemy.engine` at `WARNING` so a debug `LOG_LEVEL` can never
+turn on botocore's request-body logging (AC-5). If the root logger already has handlers (Lambda), it sets our formatter and filter **on those
 handlers**; otherwise it adds one `StreamHandler(sys.stdout)`. Setting the formatter replaces the
 runtime's text prefix, so each line is pure JSON that CloudWatch indexes. It is idempotent
 (handlers already carrying our formatter are skipped), so a re-import does not duplicate output.
@@ -50,11 +57,13 @@ Called once from `app/main.py`.
 ### The summary is built by a closed-schema object, timed in the route
 
 `RequestSummary` (a dataclass in `app/services/request_summary.py`) has typed fields only — ids,
-booleans, numbers, enum-valued `answered_by`, `language` — and no free-text slot, which is what
-makes AC-5 structural rather than a promise. It offers `stage(name)` (a context manager around
+booleans, numbers, enum-valued `answered_by`, `language` — and no free-text slot. Its logger is
+`logging.getLogger(__name__)` = `app.services.request_summary` (fixed; tests pin it). It offers `stage(name)` (a context manager around
 `time.perf_counter`) and `emit()`. `chat` wraps its three existing calls in `stage(...)` and sets
 `best_score` etc. from the `RetrievalResult` it already has; the providers and their `Protocol`s are
-untouched. `emit()` is called on each of the three success exits; an exception propagates before
+untouched. The route returns through one helper (`_complete(summary, answered_by, response)`) that calls
+`emit()`, so a new exit (adb-010's `rate_limit`) reuses it rather than remembering a manual call.
+It is called on each of the three success exits; an exception propagates before
 `emit()`, so failures log no summary (AC-1). `latency_ms` is measured from handler entry, so it
 excludes Lambda cold start and Mangum/FastAPI parsing; per-stage values are rounded to 0.1 ms.
 Rejected: a decorator around the providers (couples timing to integrations, the ticket forbids
@@ -66,10 +75,11 @@ predicate the route already uses to select context.
 
 ### Summary record shape
 
-`message="chat_request"`, level INFO, logger `app.api.routes.chat`; fields: `answered_by`,
-`language`, `in_scope`, `latency_ms`, `classifier_ms`, `retrieval_ms`, `generation_ms`,
-`best_score`, `chunks_retrieved`, `chunks_over_threshold`, `similarity_threshold`. Exact key names
-are fixed in `tasks.md` tests.
+`message="chat_request"`, level INFO, logger `app.services.request_summary`; keys (the
+authoritative list, equal to `SUMMARY_FIELD_TYPES` plus `request_id`): `answered_by`, `language`,
+`in_scope`, `latency_ms`, `classifier_ms`, `retrieval_ms`, `generation_ms`, `best_score`,
+`chunks_retrieved`, `chunks_over_threshold`, `similarity_threshold`. `tasks.md` tests assert this
+literal set.
 
 ## Affected layers
 
@@ -79,6 +89,7 @@ are fixed in `tasks.md` tests.
 | core | `app/core/config.py` | `log_level: str = "INFO"` setting (`LOG_LEVEL`) |
 | api | `app/api/middleware.py` (new) | `RequestIdMiddleware` (pure ASGI) |
 | api | `app/main.py` | call `configure_logging()`, `add_middleware(RequestIdMiddleware)` |
+| services | `app/services/generation.py` | truncate the verdict in the unrecognized-verdict warning to 40 chars (AC-5); adjust adb-003's test accordingly |
 | services | `app/services/request_summary.py` (new) | `RequestSummary`, `AnsweredBy` |
 | api | `app/api/routes/chat.py` | wrap stages, populate and emit the summary on the three exits |
 | tests | `tests/core/test_logging_config.py`, `tests/api/test_chat_logging.py`, `tests/services/test_request_summary.py` (new) | see `tasks.md` |
@@ -93,24 +104,30 @@ imports the API.
 
 | AC | Invariant | Chokepoint | Proof |
 |---|---|---|---|
-| AC-5 | No question or chunk text in any `/chat` log | `RequestSummary` has no free-text field, and it is the only new emitter; `classify_scope`'s existing warning logs the model verdict only | `tests/api/test_chat_logging.py::test_no_log_contains_question_or_chunk_text` — for each of the three paths, send a sentinel question and chunk text, capture **all** records (formatted JSON, including `exc_text`), assert neither sentinel appears |
+| AC-5 | No question or chunk text in any `/chat` log, at any `LOG_LEVEL` | Two named points: (1) the formatter's `SUMMARY_FIELD_TYPES` allow-list, the only way structured values reach a line; (2) `configure_logging()`'s pin of third-party loggers at WARNING. The verdict warning is bounded by truncation in `classify_scope` | `tests/core/test_logging_config.py::test_formatter_drops_unlisted_and_mistyped_fields`, `::test_third_party_loggers_stay_at_warning_when_log_level_is_debug` (a botocore-named logger emitting a sentinel at DEBUG under `LOG_LEVEL=DEBUG`); `tests/api/test_chat_logging.py::test_no_log_contains_question_or_chunk_text` (three paths, a fake classifier echoing the question as its verdict, every captured record incl. `exc_text`, run at `LOG_LEVEL=DEBUG`) |
 | AC-6 | One `request_id` per request, distinct across requests | `request_id_var` is set only in `RequestIdMiddleware`; `RequestIdFilter` is the only reader that stamps records | `tests/api/test_chat_logging.py::test_all_records_of_a_request_share_one_request_id` (includes the `classify_scope` warning, forced by a fake returning an odd verdict), `::test_two_requests_get_distinct_ids`, `::test_lambda_context_request_id_is_used` (scope carrying a fake `aws.context`) |
 
 ## Gates this change adds
 
-No lint rule, type, or architecture test is added. The existing
+No lint rule, type, or architecture test is added; the gates are the tests named above. The existing
 `tests/architecture/test_integration_boundaries.py` still applies and is unaffected: the new code
-imports no SDK. The closed-schema property of `RequestSummary` is guarded by its test
-(`test_request_summary.py` asserts the exact set of field names), so adding a free-text field
-fails a test rather than passing silently. What this does **not** catch: a future developer adding
-a new `logger.info(question)` elsewhere — only the sentinel test on the three existing paths
-covers that, and only for code that runs on them.
+imports no SDK. The allow-list rejects unlisted keys and mistyped or over-long (> 16 chars) string values; what
+still passes it: a short string (≤ 16 chars) in `language`/`answered_by`, which the typed
+`RequestSummary` and `AnsweredBy` enum prevent in practice. What no gate catches: a future
+`logger.info("... %s", question)` call that puts text in the `message` itself — only the sentinel
+test on the three existing paths covers that, and only for code that runs on them. Third-party
+WARNING+ records are outside the guarantee.
 
 ## Risks / trade-offs
 
 - **Lambda formatter replacement is untested locally.** Replacing the runtime handler's formatter
   is expected to yield pure JSON lines, but only a deployed Lambda proves it. Handled by the
   post-deploy check below; local tests simulate a pre-installed root handler.
+- **Unhandled-exception record carries no `request_id`** (OQ-9): the middleware sits inside
+  Starlette's error layer. Accepted; adb-004's handler can add it later.
+- **Import-time `configure_logging()`** in `app/main.py` mutates process-global state and makes an
+  invalid `Settings` fail at cold start instead of first request. Accepted for Lambda (no other hook
+  runs before the first log); tests restore logger state via a `conftest` fixture (task 3.4).
 - **Failed requests are absent from the summary** (OQ-1): calibration queries over-represent
   success. Accepted; adb-004's ERROR log covers failures.
 - **`LOG_LEVEL` above INFO silences the summary** (OQ-3). Accepted and documented.
