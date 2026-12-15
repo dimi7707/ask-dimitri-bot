@@ -133,7 +133,7 @@ imports the API.
   Starlette's error layer. Accepted; adb-004's handler can add it later.
 - **Import-time `configure_logging()`** in `app/main.py` mutates process-global state and makes an
   invalid `Settings` fail at cold start instead of first request. Accepted for Lambda (no other hook
-  runs before the first log); tests restore logger state via a `conftest` fixture (task 3.4).
+  runs before the first log); tests restore logger state via a `conftest` fixture (task 3.3).
 - **Failed requests are absent from the summary** (OQ-1): calibration queries over-represent
   success. Accepted; adb-004's ERROR log covers failures.
 - **`LOG_LEVEL` above INFO silences the summary** (OQ-3). Accepted and documented.

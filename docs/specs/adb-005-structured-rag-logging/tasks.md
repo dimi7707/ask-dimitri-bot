@@ -142,7 +142,7 @@ lint clean. Post-deploy (outside the PR): the Logs Insights check in `plan.md` r
 | AC-3 | 4.1, 5.1 | `test_scope_guard_summary`, `test_threshold_guard_summary`, `test_generation_summary` |
 | AC-4 | 5.1 | the three `*_summary` tests |
 | AC-5 | 2.2, 2.5, 2.6, 4.1, 5.1 | `test_only_allow_listed_call_sites_log`, `test_unrecognized_verdict_logs_only_its_length`, `test_formatter_drops_unlisted_and_mistyped_fields`, `test_no_log_contains_question_or_chunk_text` |
-| AC-6 | 2.2, 3.1, 3.2 | the request-id tests in 3.3 |
+| AC-6 | 2.2, 3.1, 3.2 | the request-id tests in 3.4 |
 | AC-7 | 5.1 | `test_summary_is_independent_of_include_debug_context` |
 | AC-8 | 2.1, 2.2, 3.2 | the `test_logging_config.py` tests, `test_log_level_defaults_to_info_and_reads_env` |
 | AC-9 | 5.1, 5.3 | `tests/api/test_chat.py` unmodified, `test_response_headers_and_body_match_the_pre_change_shape`, `test_request_id_is_not_returned_to_the_client` |
