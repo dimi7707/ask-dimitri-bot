@@ -146,6 +146,6 @@ changes; and no existing test fails.
 | AC-8 | 3.1 | `test_docs_routes_return_200_when_enabled`; `test_module_level_app_follows_environment` |
 | AC-9 | 5.1, 5.2, 5.3 | the `.env.example` load test; the README half is verified by review only (no test) |
 | AC-10 | 2.1 | `test_cors_origins_parsed_from_env_csv`; `test_cors_origins_ignore_empty_entries` |
-| AC-11 | 2.1 | `test_cors_origins_reject_wildcard_and_unmatchable`; `test_cors_origins_accept_valid_origins` |
+| AC-11 | 2.1 | `test_cors_origins_reject_wildcard_and_unmatchable`; `test_cors_origins_accept_valid_origins`; `test_module_level_app_fails_to_start_on_invalid_settings` |
 | AC-12 | 3.1, 3.2, 4.2, 6.2 | `test_health_and_chat_unaffected_by_docs_toggle`; `test_no_origins_configured_emits_no_cors_headers` |
-| AC-13 | 2.1 | `test_enable_api_docs_rejects_invalid_value` |
+| AC-13 | 2.1 | `test_enable_api_docs_rejects_invalid_value`; `test_module_level_app_fails_to_start_on_invalid_settings` |
