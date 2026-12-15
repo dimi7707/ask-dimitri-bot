@@ -44,18 +44,23 @@ Verified against `main` (3440d2f):
 ## Acceptance criteria
 
 - **AC-1** — WHEN a provider on the `/chat` path (embeddings, generation, vector store) fails
-  because the upstream service throttled the call, the system SHALL respond **429** with a generic
-  body.
-- **AC-2** — WHEN a provider on the `/chat` path fails for any other upstream reason — a
-  non-throttling service error, a timeout, a connection error, or a database operational error —
-  the system SHALL respond **503** with a generic body.
-- **AC-3** — IF any other exception escapes the `/chat` path, THEN the system SHALL respond **500**
-  with a generic body.
-- **AC-4** *(invariant)* — No error response body produced under AC-1, AC-2 or AC-3 SHALL contain
-  SDK exception text, model id or ARN, a database connection string, a traceback, or any part of
-  the user's question. The body is exactly one fixed `detail` string per status.
+  because the upstream service throttled the call — Bedrock `ThrottlingException`,
+  `TooManyRequestsException` or `ServiceQuotaExceededException` — the system SHALL respond **429**
+  with the body `{"detail": "Too many requests, please try again shortly."}`.
+- **AC-2** — WHEN a provider on the `/chat` path fails for any other upstream transport or service
+  reason — a non-throttling service error, a timeout, a connection error, missing credentials, a
+  database operational error, or exhaustion of the database connection pool — the system SHALL
+  respond **503** with the body `{"detail": "Service temporarily unavailable."}`.
+- **AC-3** — IF any other exception escapes the `/chat` path (including a malformed provider
+  response such as missing keys or invalid JSON), THEN the system SHALL respond **500** with the body
+  `{"detail": "Internal server error."}`.
+- **AC-4** *(invariant)* — No 429, 503 or 500 response produced under AC-1..AC-3 SHALL contain SDK
+  exception text, model id or ARN, a database connection string, a traceback, or any part of the
+  user's question. The body is exactly the single fixed `detail` string given per status, and the
+  429 carries no `Retry-After` header.
 - **AC-5** — WHEN a failure is handled under AC-1, AC-2 or AC-3, the system SHALL log its detail
-  (original exception type, message and traceback) at **ERROR** level.
+  (original exception type, message and traceback) at **ERROR** level. The system's own log call SHALL
+  NOT add the question text; what an SDK embeds in its own exception message is not filtered.
 - **AC-6** *(invariant)* — The domain error raised for AC-1/AC-2 SHALL preserve the original
   exception as its cause.
 - **AC-7** *(invariant)* — No module outside `*_provider.py` files SHALL import `boto3`, `botocore`,
@@ -63,62 +68,67 @@ Verified against `main` (3440d2f):
 - **AC-8** — WHEN a `/chat` request succeeds, the system SHALL respond exactly as it does today —
   same status, body and provider call sequence.
 - **AC-9** — Existing non-provider error responses (request validation `422`, unknown route `404`,
-  method `405`) SHALL keep their current status and shape.
+  method `405`) SHALL keep their current status and shape. This includes the `422` body's existing
+  `input` field, which echoes the submitted question (see OQ-4).
 
 ## Open questions
 
-Raised by the blindspot pass; each one is resolved with the requester before planning.
+Raised by the blindspot pass and resolved with the requester before planning.
 
-### OQ-1 — What counts as "throttled", and what happens to the other Bedrock service errors?
+### OQ-1 — What counts as "throttled"? — **Closed**
 
-The ticket maps only `ThrottlingException` to 429 and every other `ClientError` to 503. Bedrock also
-returns `TooManyRequestsException` (quota), `ServiceQuotaExceededException`, `ModelTimeoutException`,
-`ServiceUnavailableException`, `ModelNotReadyException`, plus caller-side faults the visitor cannot
-fix and a retry will not cure: `AccessDeniedException`, `ValidationException`,
-`ResourceNotFoundException`. If left unanswered, the exact set is chosen by accident in code.
+The ticket maps only `ThrottlingException` to 429; Bedrock also returns `TooManyRequestsException`
+and `ServiceQuotaExceededException`, and several non-retryable faults (`AccessDeniedException`,
+`ValidationException`, `ResourceNotFoundException`).
 
-### OQ-2 — The database has no connect timeout, so "a DB timeout produces 503" cannot happen today.
+**Decision:** throttled = `ThrottlingException`, `TooManyRequestsException`,
+`ServiceQuotaExceededException`. Every other `ClientError` is unavailable (503), as the ticket says;
+config faults are not split out into 500. Drives AC-1 and AC-2.
 
-`PgVectorStoreProvider` sets no `connect_timeout` and no statement timeout; the only bound is
-SQLAlchemy's `pool_timeout` (default 30 s) when the pool is exhausted, which raises
-`sqlalchemy.exc.TimeoutError` — *not* `OperationalError`. A hung Aurora therefore holds the request
-until the Lambda limit, and the ticket's "timeout → 503" criterion is untestable for the DB without
-a bound to hit. Do we add a DB connect timeout in this ticket, translate only what already exists
-(`OperationalError`, pool `TimeoutError`), or defer the bound?
+### OQ-2 — The database has no connect timeout — **Closed**
 
-### OQ-3 — What are the exact `detail` strings, and is a `Retry-After` header wanted on 429?
+`PgVectorStoreProvider` sets no `connect_timeout` or statement timeout; the only bound is
+SQLAlchemy's `pool_timeout` (default 30 s), which raises `sqlalchemy.exc.TimeoutError`, not
+`OperationalError`.
 
-AC-4 requires one fixed string per status but the ticket leaves the wording open. The frontend will
-branch on status, not text, but the strings become a de-facto contract the moment the frontend
-renders them. A `Retry-After` on 429 would let the frontend back off correctly, but no value can be
-derived (Bedrock gives none).
+**Decision:** translate what exists — `OperationalError` and the pool `TimeoutError` → 503. No new DB
+connect timeout is added here; a hung Aurora remains unbounded until a follow-up ticket adds it
+(**deferred, signed off**). Drives AC-2.
 
-### OQ-4 — The ticket says "no error body contains the user's question", but a `422` echoes it.
+### OQ-3 — Exact `detail` strings and `Retry-After` — **Closed**
 
-FastAPI's default validation error body includes an `input` field carrying the submitted value, so a
-too-long or blank question comes back verbatim in the `422`. AC-9 as drafted leaves `422` untouched.
-Is the `422` leak in scope (change it), out of scope (leave it, track elsewhere), or acceptable?
+**Decision:** fixed English strings — 429 "Too many requests, please try again shortly.", 503
+"Service temporarily unavailable.", 500 "Internal server error." — and no `Retry-After` header
+(no value can be derived). Drives AC-1..AC-4.
 
-### OQ-5 — Does the failure log record include the question?
+### OQ-4 — The `422` validation body echoes the question — **Closed**
 
-`logger.exception` stores the traceback and the SDK message. SDK messages and some driver errors can
-embed request fragments. adb-003 (AC-6) kept the question out of logs because the PII policy is
-undecided. Does AC-5 forbid the question in the log, or is the log trusted?
+FastAPI's default `422` includes an `input` field carrying the submitted value.
 
-### OQ-6 — Which failures get translated *inside* the provider vs. fall through to 500?
+**Decision:** out of scope. A `422` is not a provider error; its shape is unchanged (AC-9) and the
+no-question rule of AC-4 is limited to the 429/503/500 bodies this change introduces. Tracked as a
+follow-up outside this ticket.
 
-Provider code also fails in ways that are not upstream outages: an unparseable Bedrock response
-(`KeyError` on `payload["embedding"]`, `JSONDecodeError`), missing AWS credentials at first use
-(`NoCredentialsError`, which today hangs ~90 s before failing), an exception while *constructing*
-`ChatBedrock`. Each is either "unavailable" (503) or "bug" (500). Where the line sits decides
-whether an on-call engineer is paged for a throttle storm or a code defect.
+### OQ-5 — Does the failure log include the question? — **Closed**
 
-### OQ-7 — `Exception` handlers sit outside the CORS middleware and the test client re-raises.
+**Decision:** the system's own log call does not add the question; SDK exception messages are not
+sanitized (consistent with adb-003 AC-6, since the PII policy is undecided). Drives AC-5.
 
-Starlette's catch-all `Exception` handler is served by `ServerErrorMiddleware`, the outermost layer,
-so a 500 will not carry CORS headers even once adb-006 lands, and the browser will report an opaque
-network error rather than the response. The ticket accepts this ("adb-006 guarantees CORS"). Is it
-acceptable that the 500 case stays CORS-less until adb-006 solves it explicitly?
+### OQ-6 — Failures inside a provider that are not outages — **Closed**
+
+**Decision:** only transport/service failures are translated to domain errors (`ClientError`,
+`BotoCoreError` including missing credentials and timeouts, database `OperationalError` and pool
+`TimeoutError`). A malformed response (`KeyError`, `JSONDecodeError`) or any bug is not translated
+and surfaces as 500. Drives AC-2 and AC-3.
+
+### OQ-7 — The 500 handler sits outside the CORS middleware — **Closed**
+
+Starlette serves the catch-all `Exception` handler from `ServerErrorMiddleware`, outside any CORS
+middleware.
+
+**Decision:** accepted as a known limitation. A 500 carries no CORS headers until adb-006 addresses
+it explicitly; 429 and 503 are produced by ordinary handlers and do pass through middleware. This
+ticket does not add CORS handling.
 
 ## Constraints from the repo's own rules
 
