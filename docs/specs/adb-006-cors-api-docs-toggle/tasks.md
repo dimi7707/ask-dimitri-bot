@@ -24,18 +24,23 @@ factory, then docs and templates.
       already-built list, so tests can construct `Settings(cors_allowed_origins=[...])` — **AC-10**,
       **AC-11**.
 - [ ] 2.2 `tests/core/test_config.py` (extend):
-      - `test_cors_and_docs_defaults_are_off` — default origins `[]`, `enable_api_docs is False`
-        (**AC-1**, **AC-7**)
+      - `test_cors_and_docs_defaults_are_off` — default origins `[]`, `enable_api_docs is False`,
+        with both variables `monkeypatch.delenv`-ed first (**AC-1**, **AC-7**)
       - `test_cors_origins_parsed_from_env_csv` — `monkeypatch.setenv("CORS_ALLOWED_ORIGINS",
         "https://a.com, http://localhost:4321")` yields both, trimmed (**AC-10**; proves the
         env path, not just kwargs)
-      - `test_cors_origins_ignore_empty_entries` — `"a,,b,"` style and `""`, `" , "` → no empty
-        entries / `[]` (**AC-10**)
-      - `test_cors_origins_reject_wildcard_and_malformed` — parametrized `*`, `https://a.com,*`,
-        `site.com`, `https://a.com/`, `https://a.com/x`, `ftp://a.com`, `https://a.com?x=1`
-        raise `ValidationError` whose message names `cors_allowed_origins` (**AC-11**; also the
-        proof for **AC-4**'s wildcard half)
+      - `test_cors_origins_ignore_empty_entries` — `"https://a.com,,http://localhost:4321,"` →
+        exactly those two origins; `""` and `" , "` → `[]` (**AC-10**)
+      - `test_cors_origins_reject_wildcard_and_unmatchable` — parametrized over this exact set,
+        each raising `ValidationError` whose message names `cors_allowed_origins` (**AC-11**):
+        `*`, `https://a.com,*`, `site.com`, `https://a.com/`, `https://a.com/x`, `ftp://a.com`,
+        `https://a.com?x=1`, `https://user@a.com`, `https://A.COM`, `https://a.com:abc`,
+        `https://a.com:443`, `http://a.com:80`, `https://a.com:70000`, `http://[::1]:4321`
+      - `test_cors_origins_accept_valid_origins` — `http://localhost:4321`, `https://a.com`,
+        `https://a.com:8443`, `http://127.0.0.1:3000` pass (**AC-11**, no false rejections)
       - `test_enable_api_docs_reads_env_bool` — `ENABLE_API_DOCS=true` → `True`
+      - `test_enable_api_docs_rejects_invalid_value` — `""` and `maybe` raise `ValidationError`
+        naming `enable_api_docs` (**AC-13**)
 
 ## 3. App factory and docs toggle
 
@@ -47,8 +52,12 @@ factory, then docs and templates.
       `create_app(Settings(_env_file=None, ...))`:
       - `test_docs_routes_return_404_by_default` — `/docs`, `/redoc`, `/openapi.json` (**AC-7**)
       - `test_docs_routes_return_200_when_enabled` — same three (**AC-8**)
-      - `test_health_and_chat_unaffected_by_docs_toggle` — `GET /health` is `200` in both modes
-        (**AC-12**)
+      - `test_health_and_chat_unaffected_by_docs_toggle` — `GET /health` is `200` with the same body,
+        and `POST /chat` with the fakes returns the same response, in both modes (**AC-12**)
+      - `test_module_level_app_follows_environment` — subprocess with `cwd=tmp_path` and an explicit
+        environment imports `app.main.app`: without `ENABLE_API_DOCS` the three routes are `404`,
+        with `ENABLE_API_DOCS=true` they are `200` (**AC-7**, **AC-8**; proves the production
+        wiring `app = create_app(get_settings())`)
 
 ## 4. CORS
 
@@ -63,14 +72,16 @@ factory, then docs and templates.
         Allow-Methods contains `POST`, Allow-Headers contains `Content-Type` (**AC-2**)
       - `test_unlisted_origin_gets_no_allow_origin` — preflight and `GET /health` from another
         origin (**AC-3**)
-      - `test_credentials_header_and_wildcard_never_sent` — across preflight, `GET /health`,
+      - `test_credentials_header_never_sent` — across preflight, `GET /health`,
         `POST /chat` and an unlisted origin: no `Access-Control-Allow-Credentials`, ACAO never `*`
         (**AC-4**)
       - `test_preflight_rejects_other_methods_and_headers` — `DELETE`, and
         `Access-Control-Request-Headers: authorization`, each → `400`; Allow-Methods is exactly
         `GET, POST, OPTIONS` (**AC-5**)
-      - `test_simple_requests_from_allowed_origin_carry_allow_origin` — `GET /health` and a
-        successful `POST /chat` (**AC-6**)
+      - `test_preflight_accepts_safelisted_request_headers` — a preflight requesting `accept` is
+        `200` (**AC-5**)
+      - `test_simple_requests_from_allowed_origin_carry_allow_origin` — `GET /health`, a
+        successful `POST /chat`, and a `POST /chat` that yields a handled `422` (**AC-6**)
       - `test_multiple_origins_each_allowed_and_others_not` — two configured origins, each echoed
         back individually (**AC-2**, **AC-3**)
 
@@ -80,12 +91,13 @@ factory, then docs and templates.
       under a short "API exposure" heading with a comment on the comma-separated format and that
       production leaves docs off — **AC-9**.
 - [ ] 5.2 `README.md`: two rows in the configuration reference (variable, default, purpose, format
-      rules); a note at step 6 (API Gateway) that CORS is resolved in the app and must not be
-      configured again in AWS-7; update line 119 so `/docs` is documented as requiring
+      rules); `CORS_ALLOWED_ORIGINS` (and "leave `ENABLE_API_DOCS` unset") in step 5's Lambda
+      environment list; a note at step 6 (API Gateway) that CORS is resolved in the app and must
+      not be configured again there (the roadmap's AWS-7 item, the API Gateway setup); update line 119 so `/docs` is documented as requiring
       `ENABLE_API_DOCS=true` — **AC-9**.
 - [ ] 5.3 Add a test that guards `.env.example`: `Settings(_env_file=".env.example")` loads and has
-      `enable_api_docs is True` and `cors_allowed_origins == ["http://localhost:4321"]`, so the
-      template can never ship an invalid value — **AC-9**, `tests/core/test_config.py`.
+      `enable_api_docs is True` and `cors_allowed_origins == ["http://localhost:4321"]` (with both
+      variables `monkeypatch.delenv`-ed first), so the template can never ship an invalid value — **AC-9**, `tests/core/test_config.py`.
 
 ## 6. Verify nothing else regressed
 
@@ -115,12 +127,13 @@ green, lint clean, no terraform changes.
 | AC-1 | 2.1, 4.1 | `test_no_origins_configured_emits_no_cors_headers`; `test_cors_and_docs_defaults_are_off` |
 | AC-2 | 4.1 | `test_preflight_from_allowed_origin_returns_cors_headers`; `test_multiple_origins_each_allowed_and_others_not` |
 | AC-3 | 4.1 | `test_unlisted_origin_gets_no_allow_origin` |
-| AC-4 | 2.1, 4.1 | `test_credentials_header_and_wildcard_never_sent`; `test_cors_origins_reject_wildcard_and_malformed` |
-| AC-5 | 4.1 | `test_preflight_rejects_other_methods_and_headers` |
-| AC-6 | 4.1 | `test_simple_requests_from_allowed_origin_carry_allow_origin` |
-| AC-7 | 2.1, 3.1 | `test_docs_routes_return_404_by_default`; `test_cors_and_docs_defaults_are_off` |
-| AC-8 | 3.1 | `test_docs_routes_return_200_when_enabled` |
-| AC-9 | 5.1, 5.2, 5.3 | the `.env.example` load test; README rows reviewed in the PR |
+| AC-4 | 4.1 | `test_credentials_header_never_sent` (ACAO is also asserted never `*`; the wildcard rule itself is AC-11) |
+| AC-5 | 4.1 | `test_preflight_rejects_other_methods_and_headers`; `test_preflight_accepts_safelisted_request_headers` |
+| AC-6 | 4.1 | `test_simple_requests_from_allowed_origin_carry_allow_origin` (incl. the `422` case) |
+| AC-7 | 2.1, 3.1 | `test_docs_routes_return_404_by_default`; `test_module_level_app_follows_environment`; `test_cors_and_docs_defaults_are_off` |
+| AC-8 | 3.1 | `test_docs_routes_return_200_when_enabled`; `test_module_level_app_follows_environment` |
+| AC-9 | 5.1, 5.2, 5.3 | the `.env.example` load test; the README half is verified by review only (no test) |
 | AC-10 | 2.1 | `test_cors_origins_parsed_from_env_csv`; `test_cors_origins_ignore_empty_entries` |
-| AC-11 | 2.1 | `test_cors_origins_reject_wildcard_and_malformed` |
+| AC-11 | 2.1 | `test_cors_origins_reject_wildcard_and_unmatchable`; `test_cors_origins_accept_valid_origins` |
 | AC-12 | 3.1, 3.2, 6.2 | `test_health_and_chat_unaffected_by_docs_toggle`; the full suite |
+| AC-13 | 2.1 | `test_enable_api_docs_rejects_invalid_value` |

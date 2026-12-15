@@ -4,7 +4,7 @@
 
 Today:
 
-- `app/main.py` is four lines of wiring: `app = FastAPI(title="AskDimitri Backend")`, the `health`
+- `app/main.py` is five lines of wiring: `app = FastAPI(title="AskDimitri Backend")`, the `health`
   and `chat` routers, and `handler = Mangum(app)`. No middleware, and `docs_url`/`redoc_url`/
   `openapi_url` keep FastAPI's defaults (all on).
 - `app/core/config.py` — `Settings(BaseSettings)` with `env_file=".env"`, `extra="ignore"`, read
@@ -39,17 +39,19 @@ that, for a string, splits on commas, strips, and drops empties (AC-10). `NoDeco
 >= 2.7; the repo requires >= 2.15) stops the library from JSON-decoding the env value first, which is
 why a bare `a,b` or an empty value would otherwise crash.
 
-An `after` validator then rejects (AC-11) any entry that is `*` or does not match
-`^https?://[^/?#\s]+$`. It raises `ValueError`, which pydantic wraps in a `ValidationError` naming the
+An `after` validator then rejects (AC-11) any entry that is `*` or does not `re.fullmatch`
+`(http|https)://[a-z0-9.-]+(:[0-9]{1,5})?` or fails the extra port rule (1–65535, and not the scheme's
+default `80`/`443`). It raises `ValueError`, which pydantic wraps in a `ValidationError` naming the
 field, so the app fails at import (cold start) with the setting named.
 
 *Rejected:* JSON syntax (`["a","b"]`) — contradicts the ticket's comma-separated list and is easy to
 mistype in a Lambda console. *Rejected:* a hand-written parse inside `create_app` — validation would
 live outside `Settings`, where every other `.env` typo is already caught.
 
-The regex checks shape only. It does not validate that the host is a real domain, and it accepts
-`http://localhost:4321` (needed for dev). Case is not normalised: browsers send the origin lowercase,
-so an uppercase entry is the operator's typo and simply will not match.
+The grammar rejects every entry a browser can never send (uppercase, userinfo, IPv6 brackets,
+default ports, trailing `\n`, which `fullmatch` refuses). It does not validate that the host is a
+real domain, so a well-formed but wrong origin such as `https://typo.com` still passes. IPv6 literal
+origins are not supported; if ever needed, the grammar is widened in this one validator.
 
 ### The middleware is registered only when the list is non-empty, with fixed method/header/credential settings
 
@@ -80,7 +82,7 @@ FastAPI(title=..., docs_url="/docs" if docs else None,
         redoc_url="/redoc" if docs else None, openapi_url="/openapi.json" if docs else None)
 ```
 
-`enable_api_docs: bool = False`. Disabling `openapi_url` alone already removes `/docs` and `/redoc`
+`enable_api_docs: bool = False`; pydantic's strict bool parsing makes an invalid value (empty, `maybe`) a startup `ValidationError` (AC-13), proven by a config test rather than assumed. Disabling `openapi_url` alone already removes `/docs` and `/redoc`
 from working, but all three are set explicitly so the 404s do not depend on that coupling. The
 unset default is "off": if AWS-7 forgets the variable, production is safe.
 
@@ -91,8 +93,8 @@ unset default is "off": if AWS-7 forgets the variable, production is safe.
 | Config | `app/core/config.py` | `cors_allowed_origins` (NoDecode CSV, validators), `enable_api_docs` |
 | App wiring | `app/main.py` | `create_app(settings)`; conditional `CORSMiddleware`; docs URLs; module `app`/`handler` kept |
 | Env template | `.env.example` | `ENABLE_API_DOCS=true`, `CORS_ALLOWED_ORIGINS=http://localhost:4321` |
-| Docs | `README.md` | Two rows in the configuration reference; note that CORS is handled by the app, not API Gateway (step 6); line 119 notes that `/docs` needs `ENABLE_API_DOCS=true` |
-| Tests | `tests/core/test_config.py`, `tests/api/test_cors.py`, `tests/api/test_docs_toggle.py` | New |
+| Docs | `README.md` | Two rows in the configuration reference; note that CORS is handled by the app, not API Gateway (step 6); `CORS_ALLOWED_ORIGINS` added to the Lambda environment list (step 5) with "leave `ENABLE_API_DOCS` unset"; line 119 notes that `/docs` needs `ENABLE_API_DOCS=true` |
+| Tests | `tests/core/test_config.py`, `tests/api/test_cors.py`, `tests/api/test_docs_toggle.py` | New (the docs test file also holds the production-wiring subprocess test) |
 
 Dependency direction is unchanged: `app/main.py` depends on `app.core.config` and the routers; nothing
 depends on `main` except the Lambda handler and tests.
@@ -102,12 +104,15 @@ depends on `main` except the Lambda handler and tests.
 | AC | Invariant | Chokepoint | Proof |
 |---|---|---|---|
 | AC-3 | Unlisted origins get no `Access-Control-Allow-Origin` | `CORSMiddleware(allow_origins=settings.cors_allowed_origins)` in `create_app` | `tests/api/test_cors.py`: preflight and simple request from unlisted origin carry no ACAO |
-| AC-4 | No credentials header, no `*` response | `allow_credentials=False` literal in `create_app` for credentials; the `Settings` origin validator for `*` (the only way `*` could reach the middleware) | `tests/api/test_cors.py`: no `Access-Control-Allow-Credentials` on preflight or simple responses; `tests/core/test_config.py`: `*` rejected |
-| AC-7 | Docs 404 unless enabled | `create_app` docs kwargs, driven by `Settings.enable_api_docs` (default `False`) | `tests/api/test_docs_toggle.py`: default settings → all three `404`; `tests/core/test_config.py`: default is `False` |
-| AC-11 | Bad origin never starts | The `after` validator on `Settings.cors_allowed_origins` | `tests/core/test_config.py`: parametrized `*`, `site.com`, `https://a.com/`, `https://a.com/x`, `ftp://a.com` raise `ValidationError` naming the field |
+| AC-4 | No credentials header | `allow_credentials=False` literal in `create_app` | `tests/api/test_cors.py`: no `Access-Control-Allow-Credentials` on preflight or simple responses |
+| AC-7 | Docs 404 unless enabled, in production's `app` | `create_app` docs kwargs, driven by `Settings.enable_api_docs` (default `False`); the module-level `app` is built only by `create_app(get_settings())` | `tests/api/test_docs_toggle.py`: default settings → all three `404`; a subprocess test imports `app.main.app` with an isolated environment and checks the same three routes (below) |
+| AC-11 | Bad or wildcard origin never starts (this also keeps `*` out of the middleware, so no wildcard response exists) | The `after` validator on `Settings.cors_allowed_origins` | `tests/core/test_config.py`: the enumerated rejected set in `tasks.md` 2.2 raises `ValidationError` naming the field |
 
-AC-4 names two chokepoints for two distinct sub-claims (credentials, wildcard); each sub-claim has
-exactly one.
+**Production-wiring proof for AC-7.** `test_module_level_app_follows_environment` runs
+`python -c` in a subprocess with `cwd=tmp_path` (so no `.env` is read) and an explicit environment,
+once without `ENABLE_API_DOCS` and once with `ENABLE_API_DOCS=true`, importing `app.main.app` and
+requesting the three routes through `TestClient`. A subprocess avoids `importlib.reload` and the
+`lru_cache`/dependency-override state rejected above.
 
 ## Gates this change adds
 
@@ -126,7 +131,9 @@ unaffected: no new package imports are introduced.
 - **Shared `app.main` with adb-004 and adb-011.** The ticket asks for serial work. Keeping edits
   confined to `create_app` and its constructor arguments minimises merge conflicts.
 - **Test isolation.** Tests build their own apps via `create_app(Settings(_env_file=None, ...))`, so a
-  developer's local `.env` (which will have `ENABLE_API_DOCS=true`) cannot change results.
+  developer's local `.env` (which will have `ENABLE_API_DOCS=true`) cannot change results. Tests that
+  build `Settings` also `monkeypatch.delenv` `CORS_ALLOWED_ORIGINS` and `ENABLE_API_DOCS`, because real
+  environment variables outrank the env file and a shell export would otherwise flip them.
 
 ## Rollout & rollback
 

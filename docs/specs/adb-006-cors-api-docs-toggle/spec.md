@@ -37,8 +37,8 @@ The real origin of the page is not known yet, so it must be configuration, not c
 ## Acceptance criteria
 
 - **AC-1** — IF `CORS_ALLOWED_ORIGINS` is unset or empty, THEN the system SHALL NOT emit any
-  `Access-Control-*` header on any response, including a preflight `OPTIONS /chat`, and every
-  response SHALL be identical to today's.
+  `Access-Control-*` header on any response, including a preflight `OPTIONS /chat`, and no response
+  SHALL differ from today's except the docs routes governed by AC-7.
 - **AC-2** — WHEN `CORS_ALLOWED_ORIGINS` lists an origin and a preflight `OPTIONS /chat` arrives
   with `Origin` equal to that origin, `Access-Control-Request-Method: POST` and
   `Access-Control-Request-Headers: content-type`, the system SHALL respond `200` with
@@ -47,30 +47,39 @@ The real origin of the page is not known yet, so it must be configuration, not c
 - **AC-3** *(invariant)* — WHEN a request carries an `Origin` not in `CORS_ALLOWED_ORIGINS`, the
   system SHALL NOT emit `Access-Control-Allow-Origin` for it, on a preflight or a simple request.
 - **AC-4** *(invariant)* — The system SHALL NOT send `Access-Control-Allow-Credentials` on any
-  response, and SHALL NOT send `Access-Control-Allow-Origin: *` on any response (OQ-2).
+  response. (A wildcard `Access-Control-Allow-Origin: *` is excluded by AC-11, which rejects `*` at
+  startup, so no origin list containing it can exist at runtime.)
 - **AC-5** — The system SHALL allow only the methods `GET`, `POST` and `OPTIONS` in preflight
   responses (`Access-Control-Allow-Methods`), and SHALL reject a preflight from an allowed origin
   that requests any other method or any request header other than `Content-Type` and the
   CORS-safelisted headers (`Accept`, `Accept-Language`, `Content-Language`), by responding `400`.
 
 - **AC-6** — WHEN a non-preflight request (`GET /health`, `POST /chat`) arrives from an allowed
-  origin, the system SHALL include `Access-Control-Allow-Origin` with that origin on the response.
+  origin and the application produces a response (success or a handled error such as a `422`), the
+  system SHALL include `Access-Control-Allow-Origin` with that origin on it. An unhandled `500`
+  is excluded (OQ-5, left to adb-004).
 - **AC-7** *(invariant)* — WHILE `ENABLE_API_DOCS` is unset or false, `GET /docs`, `/redoc` and
-  `/openapi.json` SHALL each return `404`.
+  `/openapi.json` SHALL each return `404`, in the application that production runs (the module-level
+  `app`), not only in apps built by tests.
 - **AC-8** — WHILE `ENABLE_API_DOCS` is true, `GET /docs`, `/redoc` and `/openapi.json` SHALL each
   return `200`.
 - **AC-9** — `.env.example` SHALL set `ENABLE_API_DOCS=true` and
   `CORS_ALLOWED_ORIGINS=http://localhost:4321`, and the README configuration reference SHALL
   document both variables, their defaults, and that CORS is handled by the app and not by API Gateway.
 - **AC-10** — WHEN `CORS_ALLOWED_ORIGINS` is a comma-separated list, the system SHALL trim
-  whitespace around each entry and ignore empty entries (`a, b`, `a,,b` and a trailing comma are
-  all valid); a value that is empty or only whitespace/commas SHALL mean "no origins" (AC-1) (OQ-1).
-- **AC-11** *(invariant)* — IF any entry of `CORS_ALLOWED_ORIGINS` is `*`, or is not of the form
-  `http(s)://host[:port]` (no path, query, fragment or trailing slash), THEN the application SHALL
-  fail to start with an error that names the setting, instead of starting with an origin that can
-  never match (OQ-2, OQ-3).
-- **AC-12** — The existing test suite SHALL pass with no change in behavior (no existing test
-  depends on the docs routes).
+  whitespace around each entry and ignore empty entries (`https://a.com, http://localhost:4321`,
+  `https://a.com,,http://localhost:4321` and a trailing comma are all valid); a value that is empty or only whitespace/commas SHALL mean "no origins" (AC-1) (OQ-1).
+- **AC-11** *(invariant)* — IF any entry of `CORS_ALLOWED_ORIGINS` is `*` or is an origin a browser
+  could never send, THEN the application SHALL fail to start with an error that names the setting.
+  An accepted entry is exactly `scheme://host[:port]` where: `scheme` is lowercase `http` or `https`;
+  `host` is lowercase letters, digits, `.` and `-` (no userinfo, no IPv6 brackets); `port`, if present,
+  is 1–65535 digits and is not the scheme's default (`80` for http, `443` for https); there is no
+  path, query, fragment, trailing slash or whitespace inside the entry (OQ-2, OQ-3).
+- **AC-12** — No existing test SHALL fail, and no route other than `/docs`, `/redoc` and
+  `/openapi.json` SHALL change status or body.
+- **AC-13** — IF `ENABLE_API_DOCS` is set to a value that is not a valid boolean (for example empty
+  or `maybe`), THEN the application SHALL fail to start with an error that names the setting,
+  rather than treating it as off or on.
 
 ## Open questions
 
@@ -97,7 +106,7 @@ Browsers send origins as `scheme://host[:port]` with no path or trailing slash. 
 `https://site.com/` or a bare `site.com` would silently never match, and the operator would see only
 a browser CORS error. Reject malformed entries at startup, normalise them, or take them verbatim?
 
-**Decision:** Rejected at startup; only `http(s)://host[:port]` is accepted, so a typo fails loudly rather than as an opaque browser CORS error (AC-11).
+**Decision:** Rejected at startup; only origins a browser can actually send are accepted (exact grammar in AC-11), so a typo fails loudly rather than as an opaque browser CORS error.
 
 ### OQ-4 — Preflight caching — **Closed**
 
@@ -114,7 +123,7 @@ CORS middleware while an unhandled `500` does not, so a browser may see an opaqu
 instead of the error. Confirm this is deliberately left to adb-004, and that this spec's ACs cover
 only successful and 422 responses.
 
-**Decision:** Left to adb-004. Known limitation: an unhandled `500` does not carry CORS headers. The CORS ACs cover successful and `422` responses only.
+**Decision:** Left to adb-004. Known limitation: an unhandled `500` does not carry CORS headers. AC-6 covers successful and handled-error (`422`) responses only.
 
 ### OQ-6 — Deployment configuration — **Closed**
 
