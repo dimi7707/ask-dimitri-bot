@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Proposed |
+| **Status** | Implemented |
 | **Ticket** | [ticket.md](./ticket.md) (adb-007) |
 | **Type** | bug (latent) / chore |
 | **Related** | adb-004 (provider error handling — spec merged, code not; decides how a non-outage provider failure surfaces; `generate`'s `message.content` read must stay outside its translation `try`), adb-003 (`classify_scope` unrecognized-verdict fallback) |
