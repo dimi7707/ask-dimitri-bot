@@ -7,4 +7,4 @@ app = FastAPI(title="AskDimitri Backend")
 app.include_router(health.router)
 app.include_router(chat.router)
 
-handler = Mangum(app)
+handler = Mangum(app, lifespan="off")
