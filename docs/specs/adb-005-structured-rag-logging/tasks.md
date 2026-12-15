@@ -16,8 +16,8 @@ that finally emits it. Merge after adb-004 or rebase (OQ-8).
       `LOG_LEVEL` wherever the other env vars are documented (README / `.env.example` if present)
 - [ ] 2.2 New `app/core/logging_config.py`: `request_id_var`, `RequestIdFilter`, `JsonFormatter`,
       `configure_logging(level)` per `plan.md` — **AC-8**
-- [ ] 2.3 New `tests/core/test_logging_config.py` (root-logger state saved and restored by a
-      fixture, so pytest's own handlers and other tests are unaffected):
+- [ ] 2.3 New `tests/core/test_logging_config.py` (root-logger state reset by the `tests/conftest.py`
+      fixture of task 3.3, so pytest's own handlers and other tests are unaffected):
       - `test_record_is_one_line_of_valid_json` — **AC-1/AC-8**, formats a record and `json.loads`
         the single line
       - `test_fields_extra_is_flattened_into_the_json_object` — **AC-2/AC-3**
@@ -33,12 +33,19 @@ that finally emits it. Merge after adb-004 or rebase (OQ-8).
         `verbose`, empty, `20`, `WARN`; the warning is itself valid JSON
       - `test_log_level_is_case_insensitive` — **AC-8** (`info`, `Debug`)
       - `test_formatter_drops_unlisted_and_mistyped_fields` — **AC-5**
-      - `test_third_party_loggers_stay_at_warning_when_log_level_is_debug` — **AC-5**
+      - `test_root_logger_stays_at_warning_and_non_app_debug_is_dropped` — **AC-8**, a non-`app`
+        logger's DEBUG/INFO record is not emitted under `LOG_LEVEL=DEBUG`; a WARNING from it is
+        emitted as JSON; the `app` logger carries `LOG_LEVEL`
 - [ ] 2.4 `tests/core/test_config.py::test_log_level_defaults_to_info_and_reads_env` — **AC-8**
 
-- [ ] 2.5 `app/services/generation.py`: truncate the logged raw verdict to 40 characters —
-      **AC-5**; update adb-003's `tests/services/test_generation.py` assertion and add
-      `test_unrecognized_verdict_is_truncated_to_40_characters`
+- [ ] 2.5 `app/services/generation.py`: the unrecognized-verdict warning logs only that the answer
+      was not recognized and its length — **AC-5**. Update adb-003's
+      `tests/services/test_generation.py` (it asserts the raw verdict is logged), add an
+      "Amended by adb-005 (AC-3, AC-6)" note to `docs/specs/adb-003-scope-verdict-visibility/spec.md`,
+      and add `test_unrecognized_verdict_logs_only_its_length` (sentinel verdict containing the
+      question)
+- [ ] 2.6 New `tests/architecture/test_log_call_sites.py` — **AC-5**: `ast`-scan `app/` for logger
+      calls and assert they are exactly the allow-listed sites in `plan.md`
 
 ## 3. Request id, end to end
 
@@ -46,10 +53,10 @@ that finally emits it. Merge after adb-004 or rebase (OQ-8).
       from `scope["aws.context"]`, else `uuid4().hex`; reset in `finally`) — **AC-6**
 - [ ] 3.2 `app/main.py`: call `configure_logging(get_settings().log_level)` and
       `app.add_middleware(RequestIdMiddleware)` — **AC-6/AC-8**
-- [ ] 3.4 `tests/conftest.py` (or `tests/api/conftest.py`): autouse fixture saving and restoring
-      root-logger handlers/level, the `app` logger and the pinned third-party loggers, since
-      `app.main` configures logging at import — **AC-8**
-- [ ] 3.3 New `tests/api/test_chat_logging.py` (first half; shared fixture capturing records with
+- [ ] 3.3 New top-level `tests/conftest.py`: autouse fixture that resets the root logger (level
+      `WARNING`, handlers back to pytest's), the `app` logger, and clears the `get_settings` cache
+      around every test, since `app.main` configures logging at import — **AC-8**
+- [ ] 3.4 New `tests/api/test_chat_logging.py` (first half; shared fixture capturing records with
       the real filter + formatter attached):
       - `test_all_records_of_a_request_share_one_request_id` — **AC-6**, includes the
         `classify_scope` warning, forced by a fake generator returning an unrecognized verdict
@@ -79,10 +86,10 @@ that finally emits it. Merge after adb-004 or rebase (OQ-8).
 ## 5. Wire the route
 
 - [ ] 5.1 `app/api/routes/chat.py`: wrap the classifier, `retrieve`, and `generate_answer` in
-      `summary.stage(...)`; set `language`, `in_scope`, `best_score`, `chunks_retrieved`,
+      `summary.stage(...)`; return through a single `_complete(summary, answered_by, response)`
+      helper that calls `emit()`; set `language`, `in_scope`, `best_score`, `chunks_retrieved`,
       `chunks_over_threshold` (same `>=` predicate the route already uses), and
-      `similarity_threshold`; call `emit()` on each of the three success exits with the matching
-      `AnsweredBy` — **AC-1..AC-4, AC-7, AC-9**. Response construction is untouched.
+      `similarity_threshold`; pass the matching `AnsweredBy` on each of the three success exits — **AC-1..AC-4, AC-7, AC-9**. Response construction is untouched.
 - [ ] 5.2 Second half of `tests/api/test_chat_logging.py`:
       - `test_scope_guard_summary` / `test_threshold_guard_summary` / `test_generation_summary` —
         **AC-4**, one each; the scope-guard one asserts `best_score`, `chunks_retrieved`,
@@ -134,7 +141,7 @@ lint clean. Post-deploy (outside the PR): the Logs Insights check in `plan.md` r
 | AC-2 | 4.1, 5.1 | `test_summary_contains_the_required_fields_and_valid_json`, `test_stage_records_elapsed_milliseconds`, `test_unrun_stages_and_retrieval_fields_are_absent_not_null` |
 | AC-3 | 4.1, 5.1 | `test_scope_guard_summary`, `test_threshold_guard_summary`, `test_generation_summary` |
 | AC-4 | 5.1 | the three `*_summary` tests |
-| AC-5 | 2.2, 2.5, 4.1, 5.1 | `test_formatter_drops_unlisted_and_mistyped_fields`, `test_third_party_loggers_stay_at_warning_when_log_level_is_debug`, `test_unrecognized_verdict_is_truncated_to_40_characters`, `test_no_log_contains_question_or_chunk_text` |
+| AC-5 | 2.2, 2.5, 2.6, 4.1, 5.1 | `test_only_allow_listed_call_sites_log`, `test_unrecognized_verdict_logs_only_its_length`, `test_formatter_drops_unlisted_and_mistyped_fields`, `test_no_log_contains_question_or_chunk_text` |
 | AC-6 | 2.2, 3.1, 3.2 | the request-id tests in 3.3 |
 | AC-7 | 5.1 | `test_summary_is_independent_of_include_debug_context` |
 | AC-8 | 2.1, 2.2, 3.2 | the `test_logging_config.py` tests, `test_log_level_defaults_to_info_and_reads_env` |

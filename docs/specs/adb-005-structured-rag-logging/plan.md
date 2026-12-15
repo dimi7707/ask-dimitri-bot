@@ -42,11 +42,13 @@ service signature, including `classify_scope`, to carry it).
 
 ### Configure logging by adapting the existing root handler
 
-`configure_logging()` reads `LOG_LEVEL` and sets it on the `app` logger only (valid:
+`configure_logging(level)` takes the level string (`main.py` passes `get_settings().log_level`;
+the default `INFO` lives in `Settings`). It sets that level on the `app` logger only (valid:
 `DEBUG|INFO|WARNING|ERROR|CRITICAL`, case-insensitive; else `INFO` + a warning emitted **after** the
-handler is attached so it is JSON, AC-8). It pins `botocore`, `boto3`, `urllib3`, `httpx`,
-`langchain`, `llama_index` and `sqlalchemy.engine` at `WARNING` so a debug `LOG_LEVEL` can never
-turn on botocore's request-body logging (AC-5). If the root logger already has handlers (Lambda), it sets our formatter and filter **on those
+handler is attached so it is JSON, AC-8) and sets the **root logger to `WARNING`**. Every
+non-`app` logger inherits it, so no list of third-party names is needed and a debug `LOG_LEVEL`
+can never turn on botocore's or langchain's request logging. uvicorn's own loggers do not
+propagate and stay text locally (AC-8). If the root logger already has handlers (Lambda), it sets our formatter and filter **on those
 handlers**; otherwise it adds one `StreamHandler(sys.stdout)`. Setting the formatter replaces the
 runtime's text prefix, so each line is pure JSON that CloudWatch indexes. It is idempotent
 (handlers already carrying our formatter are skipped), so a re-import does not duplicate output.
@@ -85,11 +87,12 @@ literal set.
 
 | Layer | File | Change |
 |---|---|---|
-| core | `app/core/logging_config.py` (new) | `JsonFormatter`, `RequestIdFilter`, `request_id_var`, `configure_logging()` |
+| core | `app/core/logging_config.py` (new) | `JsonFormatter`, `RequestIdFilter`, `request_id_var`, `configure_logging(level)` |
 | core | `app/core/config.py` | `log_level: str = "INFO"` setting (`LOG_LEVEL`) |
 | api | `app/api/middleware.py` (new) | `RequestIdMiddleware` (pure ASGI) |
-| api | `app/main.py` | call `configure_logging()`, `add_middleware(RequestIdMiddleware)` |
-| services | `app/services/generation.py` | truncate the verdict in the unrecognized-verdict warning to 40 chars (AC-5); adjust adb-003's test accordingly |
+| api | `app/main.py` | call `configure_logging(get_settings().log_level)`, `add_middleware(RequestIdMiddleware)` |
+| services | `app/services/generation.py` | the unrecognized-verdict warning logs only the answer's length (AC-5); adb-003's tests and spec updated (task 2.5) |
+| tests | `tests/architecture/test_log_call_sites.py` (new) | static allow-list of log call sites in `app/` (AC-5) |
 | services | `app/services/request_summary.py` (new) | `RequestSummary`, `AnsweredBy` |
 | api | `app/api/routes/chat.py` | wrap stages, populate and emit the summary on the three exits |
 | tests | `tests/core/test_logging_config.py`, `tests/api/test_chat_logging.py`, `tests/services/test_request_summary.py` (new) | see `tasks.md` |
@@ -104,19 +107,22 @@ imports the API.
 
 | AC | Invariant | Chokepoint | Proof |
 |---|---|---|---|
-| AC-5 | No question or chunk text in any `/chat` log, at any `LOG_LEVEL` | Two named points: (1) the formatter's `SUMMARY_FIELD_TYPES` allow-list, the only way structured values reach a line; (2) `configure_logging()`'s pin of third-party loggers at WARNING. The verdict warning is bounded by truncation in `classify_scope` | `tests/core/test_logging_config.py::test_formatter_drops_unlisted_and_mistyped_fields`, `::test_third_party_loggers_stay_at_warning_when_log_level_is_debug` (a botocore-named logger emitting a sentinel at DEBUG under `LOG_LEVEL=DEBUG`); `tests/api/test_chat_logging.py::test_no_log_contains_question_or_chunk_text` (three paths, a fake classifier echoing the question as its verdict, every captured record incl. `exc_text`, run at `LOG_LEVEL=DEBUG`) |
+| AC-5 | No question, chunk or model text in any `app.*` log on the `/chat` path, at any `LOG_LEVEL` | One boundary: the set of log call sites in `app/`. `tests/architecture/test_log_call_sites.py` parses `app/` with `ast` and fails on any `logger.<level>(...)` call outside an explicit allow-list of two sites — `RequestSummary.emit` and the `classify_scope` unrecognized-verdict warning (plus the configure-time invalid-level warning). Both listed sites take only typed/numeric values; the formatter's `SUMMARY_FIELD_TYPES` allow-list is how the one structured site is rendered, not a second invariant | `tests/architecture/test_log_call_sites.py::test_only_allow_listed_call_sites_log`; `tests/services/test_generation.py::test_unrecognized_verdict_logs_only_its_length` (sentinel verdict containing the question → absent from the record); `tests/core/test_logging_config.py::test_formatter_drops_unlisted_and_mistyped_fields`; `tests/api/test_chat_logging.py::test_no_log_contains_question_or_chunk_text` (three paths, run at `LOG_LEVEL=DEBUG`, every captured record incl. `exc_text`) |
 | AC-6 | One `request_id` per request, distinct across requests | `request_id_var` is set only in `RequestIdMiddleware`; `RequestIdFilter` is the only reader that stamps records | `tests/api/test_chat_logging.py::test_all_records_of_a_request_share_one_request_id` (includes the `classify_scope` warning, forced by a fake returning an odd verdict), `::test_two_requests_get_distinct_ids`, `::test_lambda_context_request_id_is_used` (scope carrying a fake `aws.context`) |
 
 ## Gates this change adds
 
-No lint rule, type, or architecture test is added; the gates are the tests named above. The existing
-`tests/architecture/test_integration_boundaries.py` still applies and is unaffected: the new code
-imports no SDK. The allow-list rejects unlisted keys and mistyped or over-long (> 16 chars) string values; what
-still passes it: a short string (≤ 16 chars) in `language`/`answered_by`, which the typed
-`RequestSummary` and `AnsweredBy` enum prevent in practice. What no gate catches: a future
-`logger.info("... %s", question)` call that puts text in the `message` itself — only the sentinel
-test on the three existing paths covers that, and only for code that runs on them. Third-party
-WARNING+ records are outside the guarantee.
+- **`test_log_call_sites.py`** (new, architecture test). Rejects: any `logging`/`logger` call in
+  `app/` outside the allow-list, including a new `logger.info("%s", question)` anywhere. Still
+  passes it: a change *inside* an allow-listed site that adds text (guarded by that site's own
+  sentinel test); a `print()` or `sys.stdout.write` (add them to the scan if the repo ever uses
+  them); third-party records, which are not under `app/`.
+- **`SUMMARY_FIELD_TYPES` allow-list** in the formatter. Rejects unlisted keys and mistyped or
+  over-long (> 16 chars) string values. Still passes it: a short string in `language`/`answered_by`,
+  which the typed `RequestSummary` and `AnsweredBy` enum prevent.
+- The existing `tests/architecture/test_integration_boundaries.py` is unaffected (no SDK imports).
+- Not gated: third-party WARNING+ records, and the root-level `WARNING` itself beyond
+  `test_root_logger_stays_at_warning_and_non_app_debug_is_dropped`.
 
 ## Risks / trade-offs
 
