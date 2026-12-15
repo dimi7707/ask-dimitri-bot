@@ -1,6 +1,9 @@
 from botocore.config import Config
+from botocore.exceptions import BotoCoreError, ClientError
 from langchain_aws import ChatBedrock
 from langchain_core.messages import HumanMessage, SystemMessage
+
+from app.integrations.errors import THROTTLING_ERROR_CODES, ProviderThrottledError, ProviderUnavailableError
 
 NO_CONTEXT_PLACEHOLDER = "(no se recuperó contexto para esta pregunta)"
 
@@ -72,12 +75,25 @@ class BedrockGenerationProvider:
             raise ExceptionGroup("closing the chat model's clients failed", failures)
 
     def generate(self, system_prompt: str, question: str, context: list[str]) -> str:
-        message = self._get_chat_model().invoke(
-            [
-                SystemMessage(content=system_prompt),
-                HumanMessage(content=self._build_user_message(question, context)),
-            ]
-        )
+        """Generate an answer, translating transport and service failures into provider errors.
+
+        The `try` includes `_get_chat_model()` so a failure while *building* `ChatBedrock` — credential
+        resolution raises a `BotoCoreError` — is translated too. Reading `message.content` stays
+        outside it: that is not a call to the service.
+        """
+        try:
+            message = self._get_chat_model().invoke(
+                [
+                    SystemMessage(content=system_prompt),
+                    HumanMessage(content=self._build_user_message(question, context)),
+                ]
+            )
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") in THROTTLING_ERROR_CODES:
+                raise ProviderThrottledError("Bedrock throttled the generation call") from exc
+            raise ProviderUnavailableError("Bedrock generation call failed") from exc
+        except BotoCoreError as exc:
+            raise ProviderUnavailableError("Bedrock generation call failed") from exc
         return message.content
 
     def _get_chat_model(self):
