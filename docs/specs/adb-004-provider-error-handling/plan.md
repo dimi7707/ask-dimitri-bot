@@ -104,6 +104,12 @@ outside CORS middleware, so a 500 carries no CORS headers until adb-006 (OQ-7, a
 `HTTPException` and `RequestValidationError` are served by the inner `ExceptionMiddleware` before the
 catch-all, which is why AC-9 holds — proven by test, not assumed.
 
+### Hand-off to adb-006
+
+500-with-CORS is owned by adb-006 (spec OQ-7). When this change merges, tell adb-006's owner that the
+catch-all 500 is served by `ServerErrorMiddleware` outside CORS middleware, so that ticket must add
+CORS to that case explicitly rather than assume its middleware covers it.
+
 ### Behavior under Mangum is proven, not assumed
 
 Production runs through `handler = Mangum(app)`. One test invokes `app.main.handler` with an API

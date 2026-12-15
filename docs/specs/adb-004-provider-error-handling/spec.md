@@ -51,10 +51,12 @@ Verified against `main` (3440d2f):
   reason — a non-throttling service error, a timeout, a connection error, missing credentials, a
   database operational error, or exhaustion of the database connection pool — the system SHALL
   respond **503** with the body `{"detail": "Service temporarily unavailable."}`.
-- **AC-3** — IF any other exception escapes the `/chat` path — other than the request-validation
-  and HTTP errors AC-9 keeps as they are — (including a malformed provider
-  response such as missing keys or invalid JSON), THEN the system SHALL respond **500** with the body
-  `{"detail": "Internal server error."}`.
+- **AC-3** — IF an unhandled exception other than a request-validation error or an `HTTPException`
+  escapes any route — including a malformed provider response on `/chat` such as missing keys or
+  invalid JSON — THEN the system SHALL respond **500** with the body
+  `{"detail": "Internal server error."}`. The handler is app-wide by design (the ticket's "handler
+  global"), so `/health` is covered too; request-validation, unknown-route and wrong-method
+  responses stay as AC-9 says.
 - **AC-4** *(invariant)* — No 429, 503 or 500 response produced under AC-1..AC-3 SHALL contain SDK
   exception text, model id or ARN, a database connection string, a traceback, or any part of the
   user's question. The body is exactly the single fixed `detail` string given per status, and the
@@ -132,7 +134,9 @@ middleware.
 
 **Decision:** accepted as a known limitation. A 500 carries no CORS headers until adb-006 addresses
 it explicitly; 429 and 503 are produced by ordinary handlers and do pass through middleware. This
-ticket does not add CORS handling.
+ticket does not add CORS handling. User-visible symptom until then: the browser reports an opaque
+CORS/network failure on a 500 instead of the response. adb-006 owns 500-with-CORS and must be told so
+when this change merges (hand-off recorded in `plan.md`).
 
 ### OQ-8 — The ticket asks for a 429 on a throttled vector store — **Closed**
 

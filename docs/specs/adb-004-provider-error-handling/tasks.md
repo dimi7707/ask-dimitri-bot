@@ -23,7 +23,10 @@ follow the same pattern. Nothing here adds infrastructure: no migration, flag, q
 
 - [ ] 2.1 New `app/integrations/errors.py`: `ProviderThrottledError`, `ProviderUnavailableError`,
       `THROTTLING_ERROR_CODES` (`ThrottlingException`, `TooManyRequestsException`,
-      `ServiceQuotaExceededException`). No imports beyond the stdlib — **AC-7**
+      `ServiceQuotaExceededException`). No imports beyond the stdlib — **AC-7**. Plus
+      `test_throttling_error_codes_are_exactly_the_three_named_in_ac_1` in
+      `tests/integrations/test_errors.py`, pinning the set's exact membership against three literals
+      written in the test — **AC-1**
 - [ ] 2.2 New `app/api/errors.py`: three body constants, handlers for `ProviderThrottledError` (429),
       `ProviderUnavailableError` (503) and `Exception` (500), each logging
       `logger.error(..., exc_info=exc)` and never the question, and `register_exception_handlers(app)`.
@@ -44,14 +47,17 @@ follow the same pattern. Nothing here adds infrastructure: no migration, flag, q
         `postgresql://user:secret@host/db` and the question; asserts the body equals the constant
         exactly, the sentinels are absent from `response.text`, and no `retry-after` header exists
       - `test_each_handled_failure_is_logged_at_error_with_its_original_cause` — **AC-5**, **AC-6**,
-        `caplog`: an `ERROR` record whose `exc_info` chain contains the original exception, whose
-        traceback names the failing provider module
-      - `test_the_failure_log_never_contains_the_question` — **AC-5**, separate fixture: the
-        question string is absent from every record the handler emits
+        parametrized over all three handlers (429, 503, 500) with the **real** provider behind the
+        override, so the chain and the module named in the traceback are real; `caplog`: an `ERROR`
+        record whose `exc_info` chain contains the original exception
+      - `test_the_failure_log_never_contains_the_question` — **AC-5**, same parametrization,
+        separate fixture: the question string is absent from every record the handler emits
       - `test_validation_unknown_route_and_wrong_method_keep_their_current_responses` — **AC-9**,
         asserts 422 shape (including its existing `input` field), 404 and 405 unchanged
 - [ ] 2.5 In `tests/integrations/embeddings/test_bedrock_provider.py`:
       - `test_embed_translates_a_throttling_client_error` — **AC-1**, **AC-6** (each code in
+        of the three literals `ThrottlingException`, `TooManyRequestsException`,
+        `ServiceQuotaExceededException`, written in the test and not read from
         `THROTTLING_ERROR_CODES`; asserts `__cause__ is original`)
       - `test_embed_translates_other_client_errors_and_botocore_errors_to_unavailable` — **AC-2**,
         **AC-6** (`AccessDeniedException`, `ReadTimeoutError`, `EndpointConnectionError`)
@@ -72,7 +78,8 @@ follow the same pattern. Nothing here adds infrastructure: no migration, flag, q
       building `ChatBedrock` is covered) with the same mapping as 2.3; `message.content` stays outside —
       **AC-1**, **AC-2**, **AC-6**
 - [ ] 3.2 In `tests/integrations/generation/test_bedrock_provider.py`:
-      - `test_generate_translates_a_throttling_client_error` — **AC-1**, **AC-6**
+      - `test_generate_translates_a_throttling_client_error` — **AC-1**, **AC-6**, parametrized over
+        the same three literal codes
       - `test_generate_translates_other_client_errors_and_botocore_errors_to_unavailable` — **AC-2**,
         **AC-6**
       - `test_generate_translates_a_botocore_error_raised_while_building_the_chat_model` — **AC-2**
@@ -126,7 +133,9 @@ follow the same pattern. Nothing here adds infrastructure: no migration, flag, q
       the new tests on `main`), so it guards the regression instead of passing vacuously
 - [ ] 6.2 Run the full suite and lint (`uv run pytest -q`, repo lint command from `Makefile` /
       `pyproject.toml`) and confirm green at the baseline count plus the new tests
-- [ ] 6.3 Tick the ticket's acceptance criteria in the second brain and close adb-004; record the two
+- [ ] 6.3 Tick the ticket's acceptance criteria in the second brain and close adb-004, noting that its
+      first criterion is closed in the Bedrock-only form decided in spec OQ-8 (a throttled vector
+      store has no 429); tell adb-006's owner that 500-with-CORS is theirs; record the two
       follow-ups noted by the spec (the `422` echoing `input`, the missing DB connect timeout) as new
       tickets
 
@@ -146,9 +155,9 @@ clean, the capability spec updated.
 |---|---|---|
 | AC-1 | 2.2, 2.3, 3.1 | `test_throttled_provider_error_returns_429_with_the_fixed_body`; `test_embed_translates_a_throttling_client_error`; `test_generate_translates_a_throttling_client_error`; end-to-end 2.6, 3.3 (Bedrock providers only, per spec OQ-8) |
 | AC-2 | 2.2, 2.3, 3.1, 4.1 | `test_unavailable_provider_error_returns_503_with_the_fixed_body`; the `*_translates_other_client_errors_*`, `*_botocore_error_*`, pool/operational tests; end-to-end 4.3 |
-| AC-3 | 2.2 | `test_unexpected_exception_returns_500_with_the_fixed_body`; `test_embed_does_not_translate_a_malformed_response`; Mangum test 5.3 |
-| AC-4 | 2.2 | `test_error_bodies_never_leak_the_exception_text_or_the_question` |
-| AC-5 | 2.2 | `test_each_handled_failure_is_logged_at_error_with_its_original_cause`; `test_the_failure_log_never_contains_the_question` |
+| AC-3 | 2.2, 2.5, 3.2, 4.2, 5.3 | `test_unexpected_exception_returns_500_with_the_fixed_body`; `test_embed_does_not_translate_a_malformed_response`; Mangum test 5.3 |
+| AC-4 | 2.2, 2.4 | `test_error_bodies_never_leak_the_exception_text_or_the_question` |
+| AC-5 | 2.2, 2.4 | `test_each_handled_failure_is_logged_at_error_with_its_original_cause`; `test_the_failure_log_never_contains_the_question` |
 | AC-6 | 2.3, 3.1, 4.1, 5.1 | the three providers' `__cause__ is original` assertions (the enforcement); the AST gate in 5.1 (backstop); the log-chain test above |
 | AC-7 | 2.1, 5.2 | existing `test_no_module_outside_provider_files_imports_a_raw_sdk_or_framework` |
 | AC-8 | 5.4 | the existing `tests/api/test_chat.py` suite, unmodified, plus the 5.4 assertion |
