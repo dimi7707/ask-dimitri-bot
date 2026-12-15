@@ -26,7 +26,11 @@ release share one new file, `tests/api/test_lifespan.py`.
 
 ## 3. Shutdown releases the providers
 
-- [ ] 3.1 Add the failing tests to `tests/api/test_lifespan.py`:
+- [ ] 3.1 Add the tests to `tests/api/test_lifespan.py`. Red-first (fail before 3.2): the AC-1 and
+      AC-3 tests. Regression guards (already green before 3.2, they pin behavior against a future
+      lifespan that builds at startup): the AC-2 and AC-6 tests. The AC-6 test differs from AC-2's
+      only by also exiting the context.
+
       - `test_shutdown_closes_every_cached_provider_and_empties_the_caches` — **AC-1**: inside
         `with TestClient(app) as client`, serve one `/chat` request; after exit assert every spy
         provider was closed once and every `cache_info().currsize == 0`
@@ -37,6 +41,12 @@ release share one new file, `tests/api/test_lifespan.py`.
       - `test_a_failing_release_is_logged_and_does_not_propagate` — **AC-3**: replace
         `deps.reset_providers` with a function raising `RuntimeError("boom")`; exiting the context does
         not raise, and `caplog` holds one ERROR record whose `exc_info` carries the `RuntimeError`
+      - `test_a_provider_whose_close_raises_is_logged_and_every_cache_is_still_emptied` — **AC-1,
+        AC-3**: real `deps.reset_providers`, one spy provider whose `close()` raises; context exit
+        does not raise, one ERROR record, every cache empty
+      - `test_two_failing_closes_are_logged_once_and_do_not_propagate` — **AC-3**: two spy providers
+        whose `close()` raise (an `ExceptionGroup` from `reset_providers`); no propagation, one ERROR
+        record
 - [ ] 3.2 `app/main.py`: add `logging`, `asynccontextmanager` and `AsyncIterator` imports, a module
       logger, the `lifespan` (empty startup; shutdown calls `deps.reset_providers()` inside
       `try/except Exception` with `logger.exception`), and `FastAPI(..., lifespan=lifespan)` —
@@ -54,11 +64,12 @@ release share one new file, `tests/api/test_lifespan.py`.
 
 ## 5. Verify nothing else regressed
 
-- [ ] 5.1 Confirm each new test fails against the unfixed code: temporarily remove the `lifespan=`
-      argument (3.1 tests fail) and temporarily set `Mangum(app)` with the lifespan installed (2.2
-      fails). Revert both.
+- [ ] 5.1 Confirm each new test fails when its AC is violated. Red-first tests: temporarily remove
+      the `lifespan=` argument (AC-1 and AC-3 tests fail). Guards: temporarily make the lifespan
+      construct a provider at startup (AC-2 and AC-6 tests fail), and temporarily set `Mangum(app)`
+      with the lifespan installed (2.2 fails). Revert all.
 - [ ] 5.2 Run the full suite and confirm it is green at the baseline count plus the new tests —
-      **AC-4** (the repo defines no lint command, so none is run)
+      **AC-4** — the existing suite is the evidence for unchanged routes (the repo defines no lint command, so none is run)
 - [ ] 5.3 Tick the ticket's acceptance criteria, set `spec.md` Status to `Implemented`, and close it
 
 ---
@@ -73,9 +84,9 @@ release share one new file, `tests/api/test_lifespan.py`.
 
 | AC | Task | Test that proves it |
 |---|---|---|
-| AC-1 | 3.1, 3.2 | `test_shutdown_closes_every_cached_provider_and_empties_the_caches` |
+| AC-1 | 3.1, 3.2 | `test_shutdown_closes_every_cached_provider_and_empties_the_caches`, `test_a_provider_whose_close_raises_is_logged_and_every_cache_is_still_emptied` |
 | AC-2 | 3.1, 3.2 | `test_starting_the_app_constructs_no_provider` |
-| AC-3 | 3.1, 3.2 | `test_a_failing_release_is_logged_and_does_not_propagate` |
+| AC-3 | 3.1, 3.2 | `test_a_failing_release_is_logged_and_does_not_propagate`, `test_a_provider_whose_close_raises_…`, `test_two_failing_closes_are_logged_once_and_do_not_propagate` |
 | AC-4 | 5.2 | the existing suite, unchanged and green |
 | AC-5 | 2.2, 2.3, 3.3 | `test_a_warm_lambda_invocation_reuses_the_previous_providers` |
 | AC-6 | 3.1, 3.2 | `test_shutdown_with_no_traffic_constructs_nothing_and_does_not_raise` |

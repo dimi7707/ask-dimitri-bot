@@ -36,16 +36,21 @@ today.
 ## Acceptance criteria
 
 - **AC-1** — WHEN the application shuts down after having served traffic, the system SHALL close
-  every cached provider and leave every provider cache empty.
+  every cached provider and leave every provider cache empty — including when closing one of them
+  fails with an error (AC-3 governs what is reported). An interrupt or process-exit request during
+  release is the one exception (see AC-3).
 - **AC-2** *(invariant)* — WHEN the application starts, the system SHALL NOT construct any provider
   (embedder, vector store or generator): the provider caches are as empty after startup as before.
-- **AC-3** — IF releasing providers raises during shutdown, THEN the system SHALL log the failure
-  at **ERROR** level, with its traceback, and SHALL NOT propagate it, so shutdown completes.
-- **AC-4** — The system SHALL leave the routes, status codes, response bodies and the existing test
-  suite unchanged in behavior.
+- **AC-3** — IF releasing providers fails with an error during shutdown, THEN the system SHALL log
+  the failure at **ERROR** level, with its traceback, and SHALL NOT propagate it, so shutdown
+  completes. An interrupt or process-exit request (`KeyboardInterrupt`, `SystemExit`) is not an
+  error: it is not suppressed and is not logged as a release failure, matching `reset_providers()`'s
+  own documented bound.
+- **AC-4** — The system SHALL leave every route, status code and response body unchanged in
+  behavior.
 - **AC-5** *(invariant)* — WHILE the application runs under AWS Lambda, the
   system SHALL NOT release the cached providers between invocations: a warm invocation reuses the
-  providers the previous one built (the same instances, with no `close()` called between them).
+  providers the previous one built, and no provider's connections are released between invocations.
 - **AC-6** — WHEN shutdown occurs with no provider ever constructed, the system SHALL complete
   without constructing one.
 
@@ -81,9 +86,12 @@ operator; the project has no PII policy yet and these are infrastructure errors,
 
 ### OQ-4 — Does a blocking `close()` belong on the event loop at shutdown? — **Closed**
 
-**Decision: inline, no thread, no extra timeout.** It only blocks a loop that is already shutting down,
-and uvicorn imposes its own graceful-shutdown bound. *Rejected:* a threadpool — complexity the use
-case does not ask for.
+**Decision: inline, no thread, no extra timeout.** It only blocks a loop that is already shutting down.
+There is no application-level bound: uvicorn's `timeout_graceful_shutdown` (default `None`) does not
+cover lifespan shutdown, so a `close()` that hangs holds shutdown until the supervisor's own grace
+period (`docker compose stop`, SIGKILL) ends it. Accepted: the providers' `close()` calls dispose a
+pool and are not expected to hang, and this runs only in local/dev. *Rejected:* a threadpool — complexity
+the use case does not ask for.
 
 ### OQ-5 — Ordering with adb-004 and adb-006, which also edit `app/main.py` — **Closed**
 

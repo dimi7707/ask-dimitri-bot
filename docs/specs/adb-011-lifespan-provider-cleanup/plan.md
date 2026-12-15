@@ -4,7 +4,7 @@
 
 Today:
 
-- `app/main.py` is nine lines: `app = FastAPI(title="AskDimitri Backend")`, two `include_router`
+- `app/main.py` is ten lines: `app = FastAPI(title="AskDimitri Backend")`, two `include_router`
   calls, and `handler = Mangum(app)`. It registers no lifespan and no logger.
 - `app/api/deps.py:75` `reset_providers()` closes then clears each of the three cached provider
   dependencies. It never builds a provider that is not cached (`deps.py:_release` guards on
@@ -42,7 +42,10 @@ test replaces the single definition rather than a second binding in `main`. `log
 logs ERROR with the traceback (OQ-3); an `ExceptionGroup` from several failures is logged whole.
 
 The `except` is bound to `Exception`, matching `reset_providers()`'s own documented bound: a
-`KeyboardInterrupt` or `SystemExit` during shutdown means stop now and is allowed through.
+`KeyboardInterrupt` or `SystemExit` during shutdown means stop now and is allowed through. This is
+the carve-out written into spec AC-3 (and the matching exception in AC-1), not a silent deviation;
+it is deliberately untested, since forcing a `BaseException` through an async lifespan only tests
+the interpreter.
 
 *Rejected:* `@app.on_event("shutdown")` — deprecated in FastAPI/Starlette in favor of lifespan.
 Calling `reset_providers()` from a signal handler — bypasses the server's own ordering and does not
@@ -51,8 +54,10 @@ run under the test client.
 ### Release inline on the event loop (OQ-4)
 
 `reset_providers()` is synchronous and `close()` may block briefly on the network. Called directly
-inside the async lifespan, it blocks only a loop that has already finished serving; uvicorn bounds
-graceful shutdown itself. *Rejected:* `run_in_threadpool` — adds a thread hop and a failure mode
+inside the async lifespan, it blocks only a loop that has already finished serving. No bound applies: uvicorn's
+`timeout_graceful_shutdown` (default `None`) covers in-flight tasks, not lifespan shutdown, so a
+`close()` that hangs holds shutdown until the supervisor kills the process. Accepted — closing
+disposes a pool, is not expected to hang, and this path runs only locally. *Rejected:* `run_in_threadpool` — adds a thread hop and a failure mode
 (pool already stopping) for no observable gain.
 
 ### `Mangum(app, lifespan="off")` keeps Lambda out of the lifespan (OQ-1)
@@ -75,7 +80,7 @@ Per the ticket's out-of-scope list. `app/api/deps.py` is read, not edited.
 | Layer | File | Change |
 |---|---|---|
 | App entry | `app/main.py` | Add module logger and `lifespan`; pass `lifespan=` to `FastAPI(...)`; `Mangum(app, lifespan="off")`. |
-| Tests | `tests/api/test_lifespan.py` (new) | AC-1, 2, 3, 5, 6 as behavior tests. |
+| Tests | `tests/api/test_lifespan.py` (new) | AC-1, 2, 3, 5, 6 as behavior tests, including a provider whose real `close()` raises and a two-failure case. |
 | Capability spec | `openspec/specs/provider-lifecycle/spec.md` | Add requirement *Cached providers are released on application shutdown, and not between Lambda invocations* with scenarios for AC-1, AC-3, AC-5. |
 
 Dependency direction assumed: `app.main` → `app.api.deps` (already true transitively through the
@@ -110,7 +115,9 @@ behavior tests.
   decision rather than silently running per invocation.
 - **First logger on the `app.main` module path.** It follows adb-003's `logging.getLogger(__name__)`
   pattern; no logging configuration is added, so ERROR reaches stderr via the default last-resort
-  handler locally and Lambda's runtime handler in production.
+  handler. The shutdown log is **local-only** by construction: Lambda never runs the lifespan
+  (AC-5), so no production alerting should be built on it, and the capability-spec scenario for AC-3
+  is scoped to non-Lambda runtimes.
 - **Test-client lifespan now runs wherever a test uses `with TestClient(app)`.** None does today; the
   autouse fixture in `tests/api/conftest.py` already resets providers around every API test, so a
   release at exit cannot leak state into the next test.
@@ -120,7 +127,7 @@ behavior tests.
 No flag, no migration, no ordering constraint. Revert is the single commit touching `app/main.py`.
 Post-deploy signal: in Lambda, nothing observable changes (requests, latency, connection counts on a
 warm environment). Locally, stopping `uvicorn` with Ctrl-C produces no error and, if a provider's
-`close()` fails, one ERROR record with a traceback.
+`close()` fails, one ERROR record with a traceback. In Lambda there is no shutdown log to expect.
 
 ## ADR impact
 
