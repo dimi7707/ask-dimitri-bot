@@ -133,3 +133,79 @@ def test_a_warm_lambda_invocation_reuses_the_previous_providers(monkeypatch):
     assert (len(wiring.embedders), len(wiring.stores), len(wiring.generators)) == (1, 1, 1)
     assert [provider.close_calls for provider in wiring.providers] == [0, 0, 0]
     assert len(wiring.stores[0].searches) == 2, "both invocations must have used the same vector store"
+
+
+# --- AC-1, AC-2, AC-3, AC-4, AC-6: shutdown releases the providers -------------------------
+
+
+def test_shutdown_closes_every_cached_provider_and_empties_the_caches(monkeypatch):
+    wiring = Wiring(monkeypatch)
+    before_lifespan = TestClient(app).post("/chat", json=CHAT_BODY)
+    deps.reset_providers()
+    wiring.embedders.clear(), wiring.stores.clear(), wiring.generators.clear()
+
+    with TestClient(app) as client:
+        response = client.post("/chat", json=CHAT_BODY)
+
+    # AC-4: the lifespan changes nothing about what a request returns.
+    assert response.status_code == before_lifespan.status_code == 200
+    assert response.json() == before_lifespan.json()
+    assert [provider.close_calls for provider in wiring.providers] == [1, 1, 1]
+    assert every_cache_is_empty()
+
+
+def test_starting_the_app_constructs_no_provider(monkeypatch):
+    wiring = Wiring(monkeypatch)
+
+    with TestClient(app):
+        assert wiring.constructions == 0
+        assert every_cache_is_empty()
+
+
+def test_shutdown_with_no_traffic_constructs_nothing_and_does_not_raise(monkeypatch):
+    wiring = Wiring(monkeypatch)
+
+    with TestClient(app):
+        pass
+
+    assert wiring.constructions == 0
+
+
+def test_a_failing_release_is_logged_and_does_not_propagate(monkeypatch, caplog):
+    def explode() -> None:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(deps, "reset_providers", explode)
+
+    with caplog.at_level(logging.ERROR):
+        with TestClient(app):
+            pass
+
+    errors = [record for record in caplog.records if record.levelno == logging.ERROR]
+    assert len(errors) == 1
+    assert isinstance(errors[0].exc_info[1], RuntimeError)
+
+
+def test_a_provider_whose_close_raises_is_logged_and_every_cache_is_still_emptied(monkeypatch, caplog):
+    wiring = Wiring(monkeypatch, store_closes_badly=True)
+
+    with caplog.at_level(logging.ERROR):
+        with TestClient(app) as client:
+            client.post("/chat", json=CHAT_BODY)
+
+    assert len([record for record in caplog.records if record.levelno == logging.ERROR]) == 1
+    assert wiring.stores[0].close_calls == 1
+    assert every_cache_is_empty()
+
+
+def test_two_failing_closes_are_logged_once_and_do_not_propagate(monkeypatch, caplog):
+    Wiring(monkeypatch, embedder_closes_badly=True, store_closes_badly=True)
+
+    with caplog.at_level(logging.ERROR):
+        with TestClient(app) as client:
+            client.post("/chat", json=CHAT_BODY)
+
+    errors = [record for record in caplog.records if record.levelno == logging.ERROR]
+    assert len(errors) == 1
+    assert isinstance(errors[0].exc_info[1], ExceptionGroup)
+    assert every_cache_is_empty()
