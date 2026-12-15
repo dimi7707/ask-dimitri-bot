@@ -7,17 +7,20 @@ Today (`main` at 3440d2f):
 - `app/main.py` builds `FastAPI(...)`, includes the `health` and `chat` routers and wraps the app in
   `Mangum`. It registers no exception handler.
 - `app/api/routes/chat.py` is a sync route (`def chat`, run in Starlette's threadpool) with no
-  `try/except`. It makes up to three external calls through three providers resolved by cached
-  dependencies in `app/api/deps.py`:
+  `try/except`. It makes up to four external calls (three providers, four call sites) through providers
+  resolved by cached dependencies in `app/api/deps.py`:
   1. `classify_scope` → `GenerationProvider.generate` (`generation/bedrock_provider.py`),
   2. `retrieve` → `EmbeddingProvider.embed` (`embeddings/bedrock_provider.py`) then
      `VectorStoreProvider.similarity_search` (`vector_store/pgvector_provider.py`),
   3. `generate_answer` → `GenerationProvider.generate` again.
 - The providers translate nothing. `ClientError` / `BotoCoreError` from botocore, and SQLAlchemy's
   `OperationalError` / pool `TimeoutError`, reach the route untouched and surface as a bare 500.
-- `langchain_aws` (installed 1.7.3) logs and re-raises the original exception on the Bedrock paths
-  (`llms/bedrock.py:1184-1187`, `raise e`), so a `ClientError` from the Nova (Converse) path reaches
-  `BedrockGenerationProvider.generate` as itself. To be re-verified for the Converse path in task T1.
+- Nova models route through `ChatBedrock._as_converse` (`chat_models/bedrock.py:1121-1128`), whose
+  error handling is `_handle_bedrock_error` in `chat_models/bedrock_converse.py` (~`:2222-2250`):
+  it appears to re-raise the original `ClientError`, except an `AccessDeniedException` whose message
+  contains "InvokeTool", which becomes a `ValueError` (and so a 500). This was read, not executed;
+  task 1.3 is the confirmation, and until it runs nothing here asserts that a `ClientError` reaches
+  `BedrockGenerationProvider.generate` unchanged.
 - `tests/architecture/test_integration_boundaries.py` forbids `boto3`/`botocore`/`langchain*`/
   `llama_index*` imports in any file under `app/` or `ingestion/` that is not
   `<integrations subdir>/*_provider.py`.
@@ -42,7 +45,9 @@ are per concrete type, so the base would be unused structure.
 
 `THROTTLING_ERROR_CODES = frozenset({"ThrottlingException", "TooManyRequestsException",
 "ServiceQuotaExceededException"})`. Both Bedrock providers test
-`exc.response["Error"]["Code"] in THROTTLING_ERROR_CODES`. A frozenset of strings imports no SDK, so
+`exc.response.get("Error", {}).get("Code") in THROTTLING_ERROR_CODES` — a defensive lookup, so a
+`ClientError` with a degenerate response (`ClientError({}, "op")`) classifies as unavailable (503)
+instead of raising `KeyError` from inside the `except`. A frozenset of strings imports no SDK, so
 it may sit in a non-provider module, and it makes OQ-1's decision a single definition rather than
 two copies that can drift.
 
@@ -69,6 +74,7 @@ surface as 500.
 Caught types: `botocore.exceptions.ClientError` (throttle code → throttled, else unavailable),
 `botocore.exceptions.BotoCoreError` (→ unavailable; covers timeouts, connection errors, missing
 credentials), `sqlalchemy.exc.OperationalError` and `sqlalchemy.exc.TimeoutError` (→ unavailable).
+The vector store has no throttle path: AC-1 covers the two Bedrock providers only (spec OQ-8).
 `sqlalchemy.exc.InterfaceError` and other `DBAPIError`s are deliberately **not** caught: the spec
 names operational errors and pool exhaustion, and widening to all DB errors would turn
 `ProgrammingError` (a schema bug) into a 503.
@@ -126,27 +132,29 @@ and the route are unchanged.
 
 | AC | Invariant | Chokepoint | Proof |
 |---|---|---|---|
-| AC-4 | No 429/503/500 body contains SDK text, ARN, connection string, traceback or the question; body is exactly one fixed `detail`; no `Retry-After` on 429. | `app/api/errors.py` — the only code that builds these bodies, from three module constants and never from the exception. | `tests/api/test_chat_errors.py`: parametrized over the three providers × {throttle, unavailable, unexpected}; each raises an exception whose message holds a sentinel (fake ARN, `postgresql://user:secret@host/db`, the question text); asserts `response.json() == {"detail": <constant>}`, the sentinel absent from `response.text`, and `"retry-after" not in response.headers`. |
-| AC-6 | The domain error preserves the original as `__cause__`. | The `raise ... from exc` in each provider's translation block. | Per-provider unit tests (`test_bedrock_provider.py` ×2, `test_pgvector_provider.py`) assert `error.__cause__ is original`; plus the AST gate below, which rejects a `raise` of either domain error without `from`. |
+| AC-4 | No 429/503/500 body contains SDK text, ARN, connection string, traceback or the question; body is exactly one fixed `detail`; no `Retry-After` on 429. | `app/api/errors.py` — the only code that builds these bodies, from three module constants and never from the exception. | `tests/api/test_chat_errors.py`: parametrized over the three statuses (429, 503, 500), with the **real** provider behind the override in each reachable cell (embeddings and generation for 429/503, vector store for 503, any for 500); the raised exception's message holds sentinels (fake ARN, `postgresql://user:secret@host/db`, the question text); asserts `response.json() == {"detail": <constant>}`, the sentinels absent from `response.text`, and `"retry-after" not in response.headers`. |
+| AC-6 | The domain error preserves the original as `__cause__`. | The `raise ... from exc` in each provider's translation block. | The per-provider unit tests (`test_bedrock_provider.py` ×2, `test_pgvector_errors.py`) assert `error.__cause__ is original` — **these are the enforcement**. The AST gate below is a backstop for a forgotten `from`, not a second chokepoint. |
 | AC-7 | No SDK import outside `*_provider.py`. | `tests/architecture/test_integration_boundaries.py::test_no_module_outside_provider_files_imports_a_raw_sdk_or_framework` (existing). | Existing test, unchanged, stays green; it already scans the two new files. |
 
 ## Gates this change adds
 
 1. **AST gate: every `raise ProviderThrottledError/ProviderUnavailableError` in a `*_provider.py`
    has a cause** (new test in `tests/architecture/`). *Rejects:* a bare `raise ProviderUnavailableError(...)`
-   and `raise ... from None`. *Still passes:* `raise ProviderUnavailableError(...) from <any expression>`
+   and `raise ... from None`. *Still passes:* `raise errors.ProviderUnavailableError(...)` in attribute form with no `from`, an aliased import, and `raise ProviderUnavailableError(...) from <any expression>`
    — including one that is not the caught exception — so it cannot prove the cause is the *right*
    one; the per-provider `__cause__ is original` tests carry that. It also does not see a domain
    error raised through a helper or `raise error_variable`; today no such pattern exists, and the
    gate scans only direct `raise <Call>`/`raise <Name>` forms of the two class names.
-2. **No new SDK-import gate** — AC-7 relies on the existing test. Its limit stands: it detects
-   imports, not duck-typed handling, so an API module that catches `Exception` and inspects
-   `.response["Error"]` would pass. Nothing in this plan does that; review is the backstop.
+2. **No new SDK-import gate** — AC-7 relies on the existing test. Its limits stand: it checks four
+   prefixes only, so an API module importing `sqlalchemy.exc` and catching `OperationalError` would
+   pass (accepted; extending the forbidden set is a follow-up), and it detects imports, not
+   duck-typed handling, so an API module that catches `Exception` and inspects
+   `.response["Error"]` would pass too. Nothing in this plan does that; review is the backstop.
 
 ## Risks / trade-offs
 
 - **`ChatBedrock` may wrap or alter exceptions** on the Converse path (langchain upgrades, retry
-  wrappers). Mitigation: T1 verifies against the installed version before translation is written; the
+  wrappers). Mitigation: task 1.3 verifies against the installed version before translation is written; the
   provider test uses a chat model double raising a real `ClientError`. If a wrapper appears, the
   catch is widened in that provider only.
 - **Double logging of 500s** (our ERROR record plus the server's re-raise log). Accepted; harmless

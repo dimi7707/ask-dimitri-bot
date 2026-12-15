@@ -12,7 +12,7 @@
 Verified against `main` (3440d2f):
 
 - `app/main.py` registers no exception handler and `app/api/routes/chat.py` has no `try/except`.
-  Any failure inside the three external calls on the `/chat` path — Bedrock embeddings, Bedrock
+  Any failure inside the three providers (four call sites) on the `/chat` path — Bedrock embeddings, Bedrock
   generation (also used by the scope classifier), and the pgvector similarity search — escapes as an
   unhandled exception.
 - The visitor of the public page therefore gets a bare `500`, and depending on the runtime the
@@ -43,7 +43,7 @@ Verified against `main` (3440d2f):
 
 ## Acceptance criteria
 
-- **AC-1** — WHEN a provider on the `/chat` path (embeddings, generation, vector store) fails
+- **AC-1** — WHEN a Bedrock-backed provider on the `/chat` path (embeddings, generation) fails
   because the upstream service throttled the call — Bedrock `ThrottlingException`,
   `TooManyRequestsException` or `ServiceQuotaExceededException` — the system SHALL respond **429**
   with the body `{"detail": "Too many requests, please try again shortly."}`.
@@ -51,7 +51,8 @@ Verified against `main` (3440d2f):
   reason — a non-throttling service error, a timeout, a connection error, missing credentials, a
   database operational error, or exhaustion of the database connection pool — the system SHALL
   respond **503** with the body `{"detail": "Service temporarily unavailable."}`.
-- **AC-3** — IF any other exception escapes the `/chat` path (including a malformed provider
+- **AC-3** — IF any other exception escapes the `/chat` path — other than the request-validation
+  and HTTP errors AC-9 keeps as they are — (including a malformed provider
   response such as missing keys or invalid JSON), THEN the system SHALL respond **500** with the body
   `{"detail": "Internal server error."}`.
 - **AC-4** *(invariant)* — No 429, 503 or 500 response produced under AC-1..AC-3 SHALL contain SDK
@@ -59,12 +60,15 @@ Verified against `main` (3440d2f):
   user's question. The body is exactly the single fixed `detail` string given per status, and the
   429 carries no `Retry-After` header.
 - **AC-5** — WHEN a failure is handled under AC-1, AC-2 or AC-3, the system SHALL log its detail
-  (original exception type, message and traceback) at **ERROR** level. The system's own log call SHALL
+  (original exception type, message and traceback) at **ERROR** level; the traceback is what
+  identifies the failing provider. The system's own log call SHALL
   NOT add the question text; what an SDK embeds in its own exception message is not filtered.
 - **AC-6** *(invariant)* — The domain error raised for AC-1/AC-2 SHALL preserve the original
-  exception as its cause.
+  exception as its cause, so the AC-5 log record shows the original exception chained to it.
 - **AC-7** *(invariant)* — No module outside `*_provider.py` files SHALL import `boto3`, `botocore`,
-  `langchain*` or `llama_index*`; the API layer maps domain errors only, never SDK exceptions.
+  `langchain*` or `llama_index*`; the API layer maps domain errors only, never SDK exceptions. The
+  automated check covers those four prefixes only: SQLAlchemy is not on the forbidden list, so a
+  SQLAlchemy import in `app/api/` would pass it (accepted gap, recorded in the plan's Gates section).
 - **AC-8** — WHEN a `/chat` request succeeds, the system SHALL respond exactly as it does today —
   same status, body and provider call sequence.
 - **AC-9** — Existing non-provider error responses (request validation `422`, unknown route `404`,
@@ -129,6 +133,17 @@ middleware.
 **Decision:** accepted as a known limitation. A 500 carries no CORS headers until adb-006 addresses
 it explicitly; 429 and 503 are produced by ordinary handlers and do pass through middleware. This
 ticket does not add CORS handling.
+
+### OQ-8 — The ticket asks for a 429 on a throttled vector store — **Closed**
+
+The ticket's first acceptance criterion lists vector store among the providers whose simulated
+`ThrottlingException` produces 429. Bedrock throttle codes cannot originate from pgvector, and
+Postgres has no equivalent signal in the failure set OQ-2 chose (`OperationalError`, pool
+`TimeoutError`). Found by the independent spec review.
+
+**Decision (requester):** narrow AC-1 to the two Bedrock-backed providers, departing from the
+ticket's literal wording. The vector store produces 503 only (AC-2). Postgres `too_many_connections`
+is not specially mapped.
 
 ## Constraints from the repo's own rules
 

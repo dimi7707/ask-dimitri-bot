@@ -38,12 +38,16 @@ follow the same pattern. Nothing here adds infrastructure: no migration, flag, q
       - `test_unavailable_provider_error_returns_503_with_the_fixed_body` — **AC-2**, **AC-4**
       - `test_unexpected_exception_returns_500_with_the_fixed_body` — **AC-3**, **AC-4**
       - `test_error_bodies_never_leak_the_exception_text_or_the_question` — **AC-4**, parametrized
-        over the three statuses; the raised exception's message contains a fake ARN,
+        over the three statuses (429, 503, 500) with the **real** provider behind the override in
+        each reachable cell (embeddings/generation for 429 and 503, vector store for 503, any for
+        500), as `plan.md` states; the raised exception's message contains a fake ARN,
         `postgresql://user:secret@host/db` and the question; asserts the body equals the constant
         exactly, the sentinels are absent from `response.text`, and no `retry-after` header exists
-      - `test_each_handled_failure_is_logged_at_error_with_its_cause_and_without_the_question` —
-        **AC-5**, `caplog`: an `ERROR` record carries the original exception type/message through
-        the chain; the question string is absent from the records the handler emits
+      - `test_each_handled_failure_is_logged_at_error_with_its_original_cause` — **AC-5**, **AC-6**,
+        `caplog`: an `ERROR` record whose `exc_info` chain contains the original exception, whose
+        traceback names the failing provider module
+      - `test_the_failure_log_never_contains_the_question` — **AC-5**, separate fixture: the
+        question string is absent from every record the handler emits
       - `test_validation_unknown_route_and_wrong_method_keep_their_current_responses` — **AC-9**,
         asserts 422 shape (including its existing `input` field), 404 and 405 unchanged
 - [ ] 2.5 In `tests/integrations/embeddings/test_bedrock_provider.py`:
@@ -54,6 +58,8 @@ follow the same pattern. Nothing here adds infrastructure: no migration, flag, q
       - `test_embed_translates_a_failure_while_reading_the_response_body` — **AC-2** (the stream read)
       - `test_embed_does_not_translate_a_malformed_response` — **AC-3**, `JSONDecodeError` / `KeyError`
         escape as themselves
+      - `test_a_client_error_with_a_degenerate_response_is_unavailable_not_a_key_error` — **AC-2**,
+        `ClientError({}, "InvokeModel")` becomes `ProviderUnavailableError`
       - The existing `test_embed_propagates_errors_from_bedrock` (a `RuntimeError`) stays as is: it
         now documents that an untranslated error is not swallowed.
 - [ ] 2.6 End-to-end proof, in `tests/api/test_chat_errors.py`: real `BedrockEmbeddingProvider` with a
@@ -71,9 +77,13 @@ follow the same pattern. Nothing here adds infrastructure: no migration, flag, q
         **AC-6**
       - `test_generate_translates_a_botocore_error_raised_while_building_the_chat_model` — **AC-2**
         (`NoCredentialsError`)
+      - `test_generate_does_not_translate_an_untranslatable_failure` — **AC-3**, a non-transport
+        exception raised by the chat model (e.g. `ValueError`) escapes as itself
       - The existing `RuntimeError` propagation tests (`:149`, `:319`) stay green unchanged.
 - [ ] 3.3 In `tests/api/test_chat_errors.py`: the scope-classifier call and the answer call each
-      throttled via the real generation provider return `429` — **AC-1** (two call sites, one provider)
+      throttled via the real generation provider return `429`, and a non-throttling `ClientError` via
+      the real generation provider returns `503` — **AC-1**, **AC-2** (two call sites, one provider).
+      The vector store has no 429 path by decision (spec OQ-8); no test asserts one.
 
 ## 4. Vector-store provider
 
@@ -134,12 +144,12 @@ clean, the capability spec updated.
 
 | AC | Task | Test that proves it |
 |---|---|---|
-| AC-1 | 2.2, 2.3, 3.1 | `test_throttled_provider_error_returns_429_with_the_fixed_body`; `test_embed_translates_a_throttling_client_error`; `test_generate_translates_a_throttling_client_error`; end-to-end 2.6, 3.3 |
+| AC-1 | 2.2, 2.3, 3.1 | `test_throttled_provider_error_returns_429_with_the_fixed_body`; `test_embed_translates_a_throttling_client_error`; `test_generate_translates_a_throttling_client_error`; end-to-end 2.6, 3.3 (Bedrock providers only, per spec OQ-8) |
 | AC-2 | 2.2, 2.3, 3.1, 4.1 | `test_unavailable_provider_error_returns_503_with_the_fixed_body`; the `*_translates_other_client_errors_*`, `*_botocore_error_*`, pool/operational tests; end-to-end 4.3 |
 | AC-3 | 2.2 | `test_unexpected_exception_returns_500_with_the_fixed_body`; `test_embed_does_not_translate_a_malformed_response`; Mangum test 5.3 |
 | AC-4 | 2.2 | `test_error_bodies_never_leak_the_exception_text_or_the_question` |
-| AC-5 | 2.2 | `test_each_handled_failure_is_logged_at_error_with_its_cause_and_without_the_question` |
-| AC-6 | 2.3, 3.1, 4.1, 5.1 | the three providers' `__cause__ is original` assertions; the AST gate in 5.1 |
+| AC-5 | 2.2 | `test_each_handled_failure_is_logged_at_error_with_its_original_cause`; `test_the_failure_log_never_contains_the_question` |
+| AC-6 | 2.3, 3.1, 4.1, 5.1 | the three providers' `__cause__ is original` assertions (the enforcement); the AST gate in 5.1 (backstop); the log-chain test above |
 | AC-7 | 2.1, 5.2 | existing `test_no_module_outside_provider_files_imports_a_raw_sdk_or_framework` |
 | AC-8 | 5.4 | the existing `tests/api/test_chat.py` suite, unmodified, plus the 5.4 assertion |
 | AC-9 | 2.4 | `test_validation_unknown_route_and_wrong_method_keep_their_current_responses` |
