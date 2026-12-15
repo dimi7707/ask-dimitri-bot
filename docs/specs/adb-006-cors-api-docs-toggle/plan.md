@@ -95,7 +95,7 @@ unset default is "off": if AWS-7 forgets the variable, production is safe.
 | App wiring | `app/main.py` | `create_app(settings)`; conditional `CORSMiddleware`; docs URLs; module `app`/`handler` kept |
 | Env template | `.env.example` | `ENABLE_API_DOCS=true`, `CORS_ALLOWED_ORIGINS=http://localhost:4321` |
 | Docs | `README.md` | Two rows in the configuration reference; note that CORS is handled by the app, not API Gateway (step 6); `CORS_ALLOWED_ORIGINS` added to the Lambda environment list (step 5) with "leave `ENABLE_API_DOCS` unset"; line 119 notes that `/docs` needs `ENABLE_API_DOCS=true` |
-| Tests | `tests/core/test_config.py`, `tests/api/test_cors.py`, `tests/api/test_docs_toggle.py` | New (the docs test file also holds the production-wiring subprocess test) |
+| Tests | `tests/conftest.py` (new, autouse env isolation), `tests/core/test_config.py`, `tests/api/test_cors.py`, `tests/api/test_docs_toggle.py` | New (the docs test file also holds the production-wiring subprocess test) |
 
 Dependency direction is unchanged: `app/main.py` depends on `app.core.config` and the routers; nothing
 depends on `main` except the Lambda handler and tests.
@@ -135,7 +135,7 @@ unaffected: no new package imports are introduced.
 - **Shared `app.main` with adb-004 and adb-011.** The ticket asks for serial work. Keeping edits
   confined to `create_app` and its constructor arguments minimises merge conflicts.
 - **Test isolation.** Tests build their own apps via `create_app(Settings(_env_file=None, ...))`, so a
-  developer's local `.env` (which will have `ENABLE_API_DOCS=true`) cannot change results. A single
+  developer's local `.env` (which will have `ENABLE_API_DOCS=true`) cannot change results of the new tests. The existing API tests import the module-level `app` at import time (`tests/api/conftest.py`), before any fixture runs, so on a developer machine with the copied `.env` they run against an app with docs and CORS on; they send no `Origin` header and request no docs route, so their results are unaffected, and this is accepted rather than re-plumbed. A single
   autouse fixture in `tests/conftest.py` `monkeypatch.delenv`s `CORS_ALLOWED_ORIGINS` and
   `ENABLE_API_DOCS` for every test, because real environment variables outrank the env file and a
   shell export would otherwise flip them; tests that need a value set it explicitly.

@@ -39,13 +39,15 @@ The real origin of the page is not known yet, so it must be configuration, not c
 - **AC-1** — IF `CORS_ALLOWED_ORIGINS` is unset or empty, THEN the system SHALL NOT emit any
   `Access-Control-*` header on any response, including a preflight `OPTIONS /chat`, and no response
   SHALL differ from today's except the docs routes governed by AC-7.
-- **AC-2** — WHEN `CORS_ALLOWED_ORIGINS` lists an origin and a preflight `OPTIONS /chat` arrives
+- **AC-2** — WHEN `CORS_ALLOWED_ORIGINS` lists an origin and a preflight `OPTIONS /chat` (or any
+  other path) arrives
   with `Origin` equal to that origin, `Access-Control-Request-Method: POST` and
   `Access-Control-Request-Headers: content-type`, the system SHALL respond `200` with
   `Access-Control-Allow-Origin` equal to that origin, `Access-Control-Allow-Methods` including
   `POST`, and `Access-Control-Allow-Headers` including `Content-Type`.
 - **AC-3** *(invariant)* — WHEN a request carries an `Origin` not in `CORS_ALLOWED_ORIGINS`, the
-  system SHALL NOT emit `Access-Control-Allow-Origin` for it, on a preflight or a simple request.
+  system SHALL NOT emit `Access-Control-Allow-Origin` for it, on a preflight or a simple request;
+  a preflight (`OPTIONS`) from an unlisted origin SHALL be answered `400`, on any path.
 - **AC-4** *(invariant)* — The system SHALL NOT send `Access-Control-Allow-Credentials` on any
   response.
 - **AC-5** — WHERE `CORS_ALLOWED_ORIGINS` is non-empty, the system SHALL allow only the methods `GET`, `POST` and `OPTIONS` in preflight
@@ -81,8 +83,9 @@ The real origin of the page is not known yet, so it must be configuration, not c
   proof that the host exists.
 - **AC-12** — WHILE `CORS_ALLOWED_ORIGINS` is unset or empty and the configuration is valid
   (AC-11, AC-13), no route other than `/docs`, `/redoc` and `/openapi.json` SHALL change status or
-  body. (With CORS configured, the changes are exactly those AC-2, AC-5 and AC-6 describe.)
-- **AC-13** — IF `ENABLE_API_DOCS` is set to a value that is not one of pydantic's boolean forms
+  body. (With CORS configured, preflight `OPTIONS` requests are answered by the CORS layer on every
+  path as AC-2, AC-3 and AC-5 describe, and responses gain headers as AC-6 describes.)
+- **AC-13** — IF `ENABLE_API_DOCS` is set to a value that is not one of the accepted boolean forms
   (case-insensitive `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off`, `t`/`f`, `y`/`n`; for example
   empty or `maybe` is not), THEN the application SHALL fail to start with an error that names the setting,
   rather than treating it as off or on.

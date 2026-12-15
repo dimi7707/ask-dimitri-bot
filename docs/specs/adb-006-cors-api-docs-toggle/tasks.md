@@ -40,9 +40,9 @@ factory, then docs and templates.
         `*`, `https://a.com,*`, `site.com`, `https://a.com/`, `https://a.com/x`, `ftp://a.com`,
         `https://a.com?x=1`, `https://user@a.com`, `https://A.COM`, `https://a.com:abc`,
         `https://a.com:443`, `http://a.com:80`, `https://a.com:70000`, `https://a.com:08080`,
-        `http://[::1]:4321`, `https://-`, `http://.`, `https://a..b`, `https://-a.com`
+        `https://a.com:65536`, `https://a.com:0`, `http://[::1]:4321`, `https://-`, `http://.`, `https://a..b`, `https://-a.com`
       - `test_cors_origins_accept_valid_origins` — `http://localhost:4321`, `https://a.com`,
-        `https://a.com:8443`, `http://127.0.0.1:3000` pass (**AC-11**, no false rejections)
+        `https://a.com:8443`, `http://127.0.0.1:3000`, `http://a.com:1`, `http://a.com:65535` pass (**AC-11**, no false rejections)
       - `test_enable_api_docs_reads_env_bool` — `ENABLE_API_DOCS=true` → `True`
       - `test_enable_api_docs_rejects_invalid_value` — `""` and `maybe` raise `ValidationError`
         naming `enable_api_docs` (**AC-13**)
@@ -58,7 +58,11 @@ factory, then docs and templates.
       - `test_docs_routes_return_404_by_default` — `/docs`, `/redoc`, `/openapi.json` (**AC-7**)
       - `test_docs_routes_return_200_when_enabled` — same three (**AC-8**)
       - `test_health_and_chat_unaffected_by_docs_toggle` — `GET /health` is `200` with the same body,
-        and `POST /chat` with the fakes returns the same response, in both modes (**AC-12**)
+        and `POST /chat` with the fakes returns the same response, in both modes; asserted against
+        literal expected statuses and bodies (`{"status": "healthy"}`), not against each other (**AC-12**)
+      - `test_module_level_app_fails_to_start_on_invalid_settings` — same subprocess shape with
+        `CORS_ALLOWED_ORIGINS=https://a.com/` and, separately, `ENABLE_API_DOCS=maybe`: `import
+        app.main` exits non-zero and stderr names the setting (**AC-11**, **AC-13**)
       - `test_module_level_app_follows_environment` — `subprocess.run([sys.executable, "-c", ...])`
         with `cwd=tmp_path` (no `.env`), and `env` limited to `PATH`, `PYTHONPATH=<repo root>` and
         the variable under test, imports `app.main.app` through `TestClient`: without `ENABLE_API_DOCS` the three routes are `404`,
@@ -73,12 +77,12 @@ factory, then docs and templates.
 - [ ] 4.2 `tests/api/test_cors.py` (new), apps built with `create_app`, `/chat` dependencies
       overridden with the fakes in `tests/api/fakes.py` as `test_chat.py` does:
       - `test_no_origins_configured_emits_no_cors_headers` — preflight, `GET /health` and
-        `POST /chat` (with the fakes) carrying an `Origin` header have no `Access-Control-*` header
-        (**AC-1**, **AC-12**)
+        `POST /chat` (with the fakes) carrying an `Origin` header have no `Access-Control-*` header, and
+        `OPTIONS /chat` is `405` (**AC-1**, **AC-12**)
       - `test_preflight_from_allowed_origin_returns_cors_headers` — `200`, ACAO equals the origin,
         Allow-Methods contains `POST`, Allow-Headers contains `Content-Type` (**AC-2**)
-      - `test_unlisted_origin_gets_no_allow_origin` — preflight and `GET /health` from another
-        origin (**AC-3**)
+      - `test_unlisted_origin_gets_no_allow_origin` — preflight (`400`, on `/chat` and `/health`) and
+        `GET /health` from another origin, no ACAO (**AC-3**)
       - `test_credentials_header_never_sent` — across preflight, `GET /health`,
         `POST /chat` and an unlisted origin: no `Access-Control-Allow-Credentials` (**AC-4**)
       - `test_preflight_rejects_other_methods_and_headers` — `DELETE`, and
@@ -101,7 +105,7 @@ factory, then docs and templates.
       environment list; a note at step 6 (API Gateway) that CORS is resolved in the app and must
       not be configured again there (the roadmap's AWS-7 item, the API Gateway setup); update line 119 so `/docs` is documented as requiring
       `ENABLE_API_DOCS=true` — **AC-9**.
-- [ ] 5.3 Add a test that guards `.env.example`: `Settings(_env_file=".env.example")` loads and has
+- [ ] 5.3 Add a test that guards `.env.example`: `Settings(_env_file=<repo root>/.env.example)`, the path resolved from `Path(__file__)` so the test does not depend on the working directory, loads and has
       `enable_api_docs is True` and `cors_allowed_origins == ["http://localhost:4321"]` so the template can never ship an invalid value — **AC-9**, `tests/core/test_config.py`.
 
 ## 6. Verify nothing else regressed
@@ -124,7 +128,7 @@ factory, then docs and templates.
 
 **This spec PR** (docs only): spec, plan, and tasks reviewed and merged.
 
-**The implementing PR**: every task above checked, every AC covered by a named test, `make test`
+**The implementing PR**: every task above checked, every AC covered by a named test (the README half of AC-9 excepted, which is verified in review), `make test`
 green, no new lint or type errors (none are configured in this repo today), no terraform
 changes; and no existing test fails.
 
