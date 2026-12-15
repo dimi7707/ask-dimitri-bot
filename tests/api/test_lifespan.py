@@ -142,7 +142,9 @@ def test_shutdown_closes_every_cached_provider_and_empties_the_caches(monkeypatc
     wiring = Wiring(monkeypatch)
     before_lifespan = TestClient(app).post("/chat", json=CHAT_BODY)
     deps.reset_providers()
-    wiring.embedders.clear(), wiring.stores.clear(), wiring.generators.clear()
+    wiring.embedders.clear()
+    wiring.stores.clear()
+    wiring.generators.clear()
 
     with TestClient(app) as client:
         response = client.post("/chat", json=CHAT_BODY)
