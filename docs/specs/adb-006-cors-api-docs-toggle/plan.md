@@ -128,8 +128,16 @@ unaffected: no new package imports are introduced.
 - **App built at import time.** `app = create_app(get_settings())` runs at import, so a bad
   `CORS_ALLOWED_ORIGINS` fails the Lambda cold start. This is the intended fail-fast (AC-11) but the
   error surfaces in CloudWatch, not to a caller. Accepted.
-- **Browser sees opaque failures on unhandled `500`** (no CORS headers). Known limitation, tracked by
-  adb-004 (OQ-5).
+- **Unhandled `500` and CORS (AC-14).** Starlette emits it from `ServerErrorMiddleware`, outside
+  `CORSMiddleware`. `create_app` therefore adds, only when CORS is on and *before* the CORS middleware
+  (so it sits inside it), a small catch-all `@app.middleware("http")` that catches `Exception`, logs it
+  with `logging.getLogger(__name__).exception`, and returns `PlainTextResponse("Internal Server Error",
+  500)`, which CORS then decorates. Status and body match today's. It catches only what no handler
+  took, so any `exception_handler` adb-004 registers (which runs in `ExceptionMiddleware`, inside
+  everything) is unaffected and also gets CORS headers. With CORS off nothing is added (AC-1, AC-12).
+  *Rejected:* `@app.exception_handler(Exception)` — Starlette registers it on the outer
+  `ServerErrorMiddleware`, so it would still be outside CORS. *Coordination:* adb-004 must not add its
+  own catch-all `Exception` middleware; its handlers go through `exception_handler` for specific types.
 - **Shape-only validation** accepts well-formed but wrong origins (`https://typo.com`). Accepted; only
   the operator knows the real domain.
 - **Shared `app.main` with adb-004 and adb-011.** The ticket asks for serial work. Keeping edits

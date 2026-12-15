@@ -31,7 +31,9 @@ The real origin of the page is not known yet, so it must be configuration, not c
 
 - CORS configuration in API Gateway (AWS-7 must not duplicate it).
 - Authentication, API keys, WAF.
-- Error handling and the headers of error responses — adb-004.
+- Mapping errors to status codes and response bodies (e.g. Bedrock `ClientError`) — adb-004. This
+  spec only guarantees that an unhandled `500` keeps its status and body and carries CORS headers
+  (AC-14).
 - Choosing the production domain; an env var is enough.
 
 ## Acceptance criteria
@@ -56,9 +58,9 @@ The real origin of the page is not known yet, so it must be configuration, not c
   CORS-safelisted headers (`Accept`, `Accept-Language`, `Content-Language`), by responding `400`.
 
 - **AC-6** — WHEN a non-preflight request (`GET /health`, `POST /chat`) arrives from an allowed
-  origin and the application produces a response (success or a handled error such as a `422`), the
-  system SHALL include `Access-Control-Allow-Origin` with that origin on it. An unhandled `500`
-  is excluded (OQ-5, left to adb-004).
+  origin and the application produces a response (success, a handled error such as a `422`, or an unhandled exception per AC-14), the
+  system SHALL include `Access-Control-Allow-Origin` with that origin on it. This includes an
+  unhandled `500` (AC-14).
 - **AC-7** *(invariant)* — WHILE `ENABLE_API_DOCS` is unset or false, `GET /docs`, `/redoc` and
   `/openapi.json` SHALL each return `404` in the application as production starts it (the Lambda
   entrypoint), not only in an application assembled by a test.
@@ -84,7 +86,11 @@ The real origin of the page is not known yet, so it must be configuration, not c
 - **AC-12** — WHILE `CORS_ALLOWED_ORIGINS` is unset or empty and the configuration is valid
   (AC-11, AC-13), no route other than `/docs`, `/redoc` and `/openapi.json` SHALL change status or
   body. (With CORS configured, preflight `OPTIONS` requests are answered by the CORS layer on every
-  path as AC-2, AC-3 and AC-5 describe, and responses gain headers as AC-6 describes.)
+  path as AC-2, AC-3 and AC-5 describe, and responses gain headers as AC-6 and AC-14 describe.)
+- **AC-14** — WHERE `CORS_ALLOWED_ORIGINS` is non-empty, WHEN a request from an allowed origin
+  raises an unhandled exception, the system SHALL respond `500` with the same plain-text body as
+  today (`Internal Server Error`) and `Access-Control-Allow-Origin` equal to that origin, so the
+  browser can read the failure instead of reporting an opaque CORS error (OQ-5).
 - **AC-13** — IF `ENABLE_API_DOCS` is set to a value that is not one of the accepted boolean forms
   (case-insensitive `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off`, `t`/`f`, `y`/`n`; for example
   empty or `maybe` is not), THEN the application SHALL fail to start with an error that names the setting,
@@ -127,12 +133,14 @@ leave it out of the contract?
 
 ### OQ-5 — Responses to error paths — **Closed**
 
-adb-004 owns error handling, but a `422` from validation and a handled exception pass through the
-CORS middleware while an unhandled `500` does not, so a browser may see an opaque CORS failure
-instead of the error. Confirm this is deliberately left to adb-004, and that this spec's ACs cover
-only successful and 422 responses.
+A `422` from validation and a handled exception pass through the CORS middleware, but an unhandled
+`500` is emitted by Starlette's outermost error middleware, outside it, so a browser sees an opaque
+CORS failure instead of the error.
 
-**Decision:** Left to adb-004. Known limitation: an unhandled `500` does not carry CORS headers. AC-6 covers successful and handled-error (`422`) responses only.
+**Decision:** First left to adb-004; **reversed on 2026-12-15 at the requester's direction** (relayed
+from the adb-004 session): adb-006 owns the CORS headers on an unhandled `500` (AC-14). adb-004 keeps
+error-to-status mapping and response bodies; this spec changes neither the status nor the body of the
+`500`.
 
 ### OQ-6 — Deployment configuration — **Closed**
 

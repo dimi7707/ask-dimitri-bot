@@ -73,7 +73,8 @@ factory, then docs and templates.
 
 - [ ] 4.1 `app/main.py`: add `CORSMiddleware` in `create_app` only when
       `settings.cors_allowed_origins` is non-empty, with the literal methods, headers and
-      `allow_credentials=False` — **AC-1**–**AC-6**.
+      `allow_credentials=False`, preceded (so it sits inside CORS) by the catch-all
+      exception middleware from `plan.md` — **AC-1**–**AC-6**, **AC-14**.
 - [ ] 4.2 `tests/api/test_cors.py` (new), apps built with `create_app`, `/chat` dependencies
       overridden with the fakes in `tests/api/fakes.py` as `test_chat.py` does:
       - `test_no_origins_configured_emits_no_cors_headers` — preflight, `GET /health` and
@@ -92,6 +93,9 @@ factory, then docs and templates.
         `200` (**AC-5**)
       - `test_simple_requests_from_allowed_origin_carry_allow_origin` — `GET /health`, a
         successful `POST /chat`, and a `POST /chat` that yields a handled `422` (**AC-6**)
+      - `test_unhandled_exception_returns_500_with_cors_headers` — a route added to the test app
+        raises; from an allowed origin the response is `500`, body `Internal Server Error`, ACAO equals
+        the origin; with CORS off the app adds no middleware (**AC-14**, **AC-12**)
       - `test_multiple_origins_each_allowed_and_others_not` — two configured origins, each echoed
         back individually (**AC-2**, **AC-3**)
 
@@ -148,4 +152,5 @@ changes; and no existing test fails.
 | AC-10 | 2.1 | `test_cors_origins_parsed_from_env_csv`; `test_cors_origins_ignore_empty_entries` |
 | AC-11 | 2.1 | `test_cors_origins_reject_wildcard_and_unmatchable`; `test_cors_origins_accept_valid_origins`; `test_module_level_app_fails_to_start_on_invalid_settings` |
 | AC-12 | 3.1, 3.2, 4.2, 6.2 | `test_health_and_chat_unaffected_by_docs_toggle`; `test_no_origins_configured_emits_no_cors_headers` |
+| AC-14 | 4.1 | `test_unhandled_exception_returns_500_with_cors_headers` |
 | AC-13 | 2.1 | `test_enable_api_docs_rejects_invalid_value`; `test_module_level_app_fails_to_start_on_invalid_settings` |
