@@ -1,0 +1,142 @@
+# adb-006-cors-api-docs-toggle — plan
+
+## Context
+
+Today:
+
+- `app/main.py` is four lines of wiring: `app = FastAPI(title="AskDimitri Backend")`, the `health`
+  and `chat` routers, and `handler = Mangum(app)`. No middleware, and `docs_url`/`redoc_url`/
+  `openapi_url` keep FastAPI's defaults (all on).
+- `app/core/config.py` — `Settings(BaseSettings)` with `env_file=".env"`, `extra="ignore"`, read
+  through the cached `get_settings()`. Existing bounded fields use `Field(...)` constraints so a
+  `.env` typo fails at startup rather than degrading silently.
+- Tests import the module-level `app` (`tests/api/test_health.py`, `tests/api/conftest.py`), which is
+  built at import time, so a setting that shapes the app cannot be varied per test today.
+- `infra/terraform` defines no Lambda environment and no API Gateway; README step 6 describes
+  API Gateway as a manual `ANY /{proxy+}` proxy. README line 119 points readers at `/docs`.
+- No `CLAUDE.md`, `docs/architecture.md` or ADRs exist. Capability specs under `openspec/specs/`
+  say nothing about CORS or the docs routes, so no capability spec changes.
+
+## Decisions
+
+### Add `create_app(settings)` and keep `app = create_app(get_settings())` at module level
+
+CORS and the docs URLs are fixed when the `FastAPI` object is constructed, so verifying AC-1, AC-7
+and AC-8 needs an app built with different settings per test. A factory takes a `Settings` and
+returns the app; `main.py` still exposes `app` and `handler = Mangum(app)`, so every existing
+import (`from app.main import app`, the Lambda entrypoint) is unchanged.
+
+*Rejected:* reloading `app.main` with `importlib.reload` and monkeypatched env vars — it fights the
+`lru_cache` on `get_settings()` and the process-wide dependency overrides the API conftest already
+has to manage. *Rejected:* mutating `app.user_middleware`/routes after construction — Starlette
+builds the middleware stack lazily and FastAPI registers docs routes in `__init__`, so this is
+fragile and undocumented.
+
+### `CORS_ALLOWED_ORIGINS` is parsed by a `NoDecode` field with a `before` validator
+
+`cors_allowed_origins: Annotated[list[str], NoDecode] = []`, with a `field_validator(mode="before")`
+that, for a string, splits on commas, strips, and drops empties (AC-10). `NoDecode` (pydantic-settings
+>= 2.7; the repo requires >= 2.15) stops the library from JSON-decoding the env value first, which is
+why a bare `a,b` or an empty value would otherwise crash.
+
+An `after` validator then rejects (AC-11) any entry that is `*` or does not match
+`^https?://[^/?#\s]+$`. It raises `ValueError`, which pydantic wraps in a `ValidationError` naming the
+field, so the app fails at import (cold start) with the setting named.
+
+*Rejected:* JSON syntax (`["a","b"]`) — contradicts the ticket's comma-separated list and is easy to
+mistype in a Lambda console. *Rejected:* a hand-written parse inside `create_app` — validation would
+live outside `Settings`, where every other `.env` typo is already caught.
+
+The regex checks shape only. It does not validate that the host is a real domain, and it accepts
+`http://localhost:4321` (needed for dev). Case is not normalised: browsers send the origin lowercase,
+so an uppercase entry is the operator's typo and simply will not match.
+
+### The middleware is registered only when the list is non-empty, with fixed method/header/credential settings
+
+```python
+if settings.cors_allowed_origins:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_allowed_origins,
+        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_headers=["Content-Type"],
+        allow_credentials=False,
+    )
+```
+
+With nothing configured no middleware is added, so AC-1 holds by construction. Methods, headers and
+credentials are literals in `create_app`, not settings: the ticket fixes them and a knob would be scope
+nobody asked for. Starlette behaviours this relies on (to be confirmed by the tests, not assumed):
+a request from an unlisted origin simply gets no `Access-Control-Allow-Origin`; a preflight asking for
+an unlisted method or header gets `400`; `Access-Control-Allow-Headers` always also lists the
+CORS-safelisted headers, which is why AC-5 is phrased as rejection of anything else rather than "only
+`Content-Type`"; `Max-Age` stays at Starlette's default (OQ-4).
+
+### Docs are controlled in the same constructor call
+
+```python
+docs = settings.enable_api_docs
+FastAPI(title=..., docs_url="/docs" if docs else None,
+        redoc_url="/redoc" if docs else None, openapi_url="/openapi.json" if docs else None)
+```
+
+`enable_api_docs: bool = False`. Disabling `openapi_url` alone already removes `/docs` and `/redoc`
+from working, but all three are set explicitly so the 404s do not depend on that coupling. The
+unset default is "off": if AWS-7 forgets the variable, production is safe.
+
+## Affected layers
+
+| Layer | File | Change |
+|---|---|---|
+| Config | `app/core/config.py` | `cors_allowed_origins` (NoDecode CSV, validators), `enable_api_docs` |
+| App wiring | `app/main.py` | `create_app(settings)`; conditional `CORSMiddleware`; docs URLs; module `app`/`handler` kept |
+| Env template | `.env.example` | `ENABLE_API_DOCS=true`, `CORS_ALLOWED_ORIGINS=http://localhost:4321` |
+| Docs | `README.md` | Two rows in the configuration reference; note that CORS is handled by the app, not API Gateway (step 6); line 119 notes that `/docs` needs `ENABLE_API_DOCS=true` |
+| Tests | `tests/core/test_config.py`, `tests/api/test_cors.py`, `tests/api/test_docs_toggle.py` | New |
+
+Dependency direction is unchanged: `app/main.py` depends on `app.core.config` and the routers; nothing
+depends on `main` except the Lambda handler and tests.
+
+## Invariant → enforcement
+
+| AC | Invariant | Chokepoint | Proof |
+|---|---|---|---|
+| AC-3 | Unlisted origins get no `Access-Control-Allow-Origin` | `CORSMiddleware(allow_origins=settings.cors_allowed_origins)` in `create_app` | `tests/api/test_cors.py`: preflight and simple request from unlisted origin carry no ACAO |
+| AC-4 | No credentials header, no `*` response | `allow_credentials=False` literal in `create_app` for credentials; the `Settings` origin validator for `*` (the only way `*` could reach the middleware) | `tests/api/test_cors.py`: no `Access-Control-Allow-Credentials` on preflight or simple responses; `tests/core/test_config.py`: `*` rejected |
+| AC-7 | Docs 404 unless enabled | `create_app` docs kwargs, driven by `Settings.enable_api_docs` (default `False`) | `tests/api/test_docs_toggle.py`: default settings → all three `404`; `tests/core/test_config.py`: default is `False` |
+| AC-11 | Bad origin never starts | The `after` validator on `Settings.cors_allowed_origins` | `tests/core/test_config.py`: parametrized `*`, `site.com`, `https://a.com/`, `https://a.com/x`, `ftp://a.com` raise `ValidationError` naming the field |
+
+AC-4 names two chokepoints for two distinct sub-claims (credentials, wildcard); each sub-claim has
+exactly one.
+
+## Gates this change adds
+
+None new (no lint rule, type or architecture test). The existing `tests/architecture` boundary test is
+unaffected: no new package imports are introduced.
+
+## Risks / trade-offs
+
+- **App built at import time.** `app = create_app(get_settings())` runs at import, so a bad
+  `CORS_ALLOWED_ORIGINS` fails the Lambda cold start. This is the intended fail-fast (AC-11) but the
+  error surfaces in CloudWatch, not to a caller. Accepted.
+- **Browser sees opaque failures on unhandled `500`** (no CORS headers). Known limitation, tracked by
+  adb-004 (OQ-5).
+- **Shape-only validation** accepts well-formed but wrong origins (`https://typo.com`). Accepted; only
+  the operator knows the real domain.
+- **Shared `app.main` with adb-004 and adb-011.** The ticket asks for serial work. Keeping edits
+  confined to `create_app` and its constructor arguments minimises merge conflicts.
+- **Test isolation.** Tests build their own apps via `create_app(Settings(_env_file=None, ...))`, so a
+  developer's local `.env` (which will have `ENABLE_API_DOCS=true`) cannot change results.
+
+## Rollout & rollback
+
+Merge, then deploy. With no new variables set in production, behaviour is identical except that
+`/docs`, `/redoc` and `/openapi.json` now return `404` (a deliberate change). Browser access needs
+AWS-7 to set `CORS_ALLOWED_ORIGINS` on the Lambda. Rollback is reverting the PR; unsetting
+`CORS_ALLOWED_ORIGINS` alone disables CORS. Post-deploy check: `curl -i https://<invoke-url>/docs`
+returns `404`, and a preflight with the real origin returns the CORS headers.
+
+## ADR impact
+
+None. The repo keeps no ADRs; the decisions above (factory function, allowlist-only CORS with no
+wildcard, docs off by default) are recorded here.

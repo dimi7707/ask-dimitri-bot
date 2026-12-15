@@ -48,8 +48,11 @@ The real origin of the page is not known yet, so it must be configuration, not c
   system SHALL NOT emit `Access-Control-Allow-Origin` for it, on a preflight or a simple request.
 - **AC-4** *(invariant)* — The system SHALL NOT send `Access-Control-Allow-Credentials` on any
   response, and SHALL NOT send `Access-Control-Allow-Origin: *` on any response (OQ-2).
-- **AC-5** — The system SHALL allow only the methods `GET`, `POST`, `OPTIONS` and only the request
-  header `Content-Type` in CORS preflight responses.
+- **AC-5** — The system SHALL allow only the methods `GET`, `POST` and `OPTIONS` in preflight
+  responses (`Access-Control-Allow-Methods`), and SHALL reject a preflight from an allowed origin
+  that requests any other method or any request header other than `Content-Type` and the
+  CORS-safelisted headers (`Accept`, `Accept-Language`, `Content-Language`), by responding `400`.
+
 - **AC-6** — WHEN a non-preflight request (`GET /health`, `POST /chat`) arrives from an allowed
   origin, the system SHALL include `Access-Control-Allow-Origin` with that origin on the response.
 - **AC-7** *(invariant)* — WHILE `ENABLE_API_DOCS` is unset or false, `GET /docs`, `/redoc` and
