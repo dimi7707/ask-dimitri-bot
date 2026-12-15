@@ -55,8 +55,10 @@ not hold.
   without raising and without logging, and the returned text SHALL equal what the text parts alone
   would produce.
 - **AC-4** — IF the resulting text is empty or consists only of whitespace — `content` is `""`,
-  whitespace-only, an empty list, or a list with no text parts — THEN `generate` SHALL raise a
-  provider-local error rather than return a string.
+  whitespace-only, an empty list, a list with no text parts, or a list whose text parts are all
+  whitespace-only — THEN `generate` SHALL raise an error to its caller rather than return a string.
+  "Whitespace" is what Python's `str.strip()` removes; exotic characters it keeps (e.g. a zero-width
+  space) count as text.
 - **AC-5** *(invariant)* — `generate` SHALL either return a non-blank `str` or raise; no value of
   any other type, and no blank string, SHALL reach `classify_scope`, `generate_answer` or
   `ChatResponse.answer`. This includes `content` of an unexpected type (`None`, a dict, a number),
@@ -66,9 +68,10 @@ not hold.
 - **AC-7** — IF the classifier's generation has no text, THEN the request SHALL fail through the
   AC-4 error, not fall back to in-scope; `classify_scope`'s adb-003 fallback for *non-blank*
   unrecognized verdicts is unchanged.
-- **AC-8** *(invariant)* — The change SHALL be confined to `*_provider.py` files; no module outside
-  them imports `boto3`, `botocore`, `langchain*` or `llama_index*`, and `tests/architecture/`
-  stays green.
+- **AC-8** *(invariant)* — No module outside `*_provider.py` files SHALL import `boto3`, `botocore`,
+  `langchain*` or `llama_index*`; the content-shape handling stays inside the provider. (The ticket's
+  further constraint that the production change touch only `bedrock_provider.py` is a process
+  check, tracked in tasks 5.3, not an invariant: no automated gate can enforce it.)
 - **AC-9** — The existing behavior for non-blank `str` content SHALL be preserved: the full
   existing suite stays green with no edits to its current assertions.
 
@@ -82,7 +85,9 @@ adb-004's domain errors are not on `main`, and its OQ-6 says a malformed provide
 as 500, not a translated outage.
 
 **Decision:** a provider-local exception defined in `bedrock_provider.py`. No coupling to adb-004's
-merge order; under adb-004 it surfaces as the generic 500. Drives AC-4.
+merge order; under adb-004 it surfaces as the generic 500. This deliberately **supersedes the
+ticket's conditional** ("reuse adb-004's domain errors if they exist"): the requester chose local
+even if adb-004 merges first, because an empty generation is not an outage. Drives AC-4.
 
 ### OQ-2 — Does whitespace-only text count as "no text"? — **Closed**
 
@@ -114,7 +119,7 @@ is not touched. Drives AC-7.
 
 - [`docs/specs/README.md`](../README.md) — spec workflow, EARS, status lifecycle.
 - [`tests/architecture/test_integration_boundaries.py`](../../../tests/architecture/test_integration_boundaries.py)
-  — SDK/framework imports allowed only in `*_provider.py` (AC-7).
+  — SDK/framework imports allowed only in `*_provider.py` (AC-8).
 - [`app/integrations/generation/base.py`](../../../app/integrations/generation/base.py) — the
   `GenerationProvider` protocol (`-> str`), unchanged by this ticket.
 - No `CLAUDE.md` or `docs/adr/` exists in the repo; the review leans on the generic checklist plus

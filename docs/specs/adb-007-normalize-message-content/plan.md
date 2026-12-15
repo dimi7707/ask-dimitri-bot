@@ -32,8 +32,10 @@ changes a contract nothing else needs changed.
 
 ### The no-text error is local: `EmptyGenerationError(Exception)` in `bedrock_provider.py`
 
-The provider-local exception named in the spec (OQ-1). It carries a fixed message and no model output,
-so nothing the model produced reaches a log or a response by this route. Under adb-004 it is not
+The provider-local exception named in the spec (OQ-1). Its message is fixed text plus diagnostics
+that are never model output: the Python type name of `content` and, for a list, the `type` values of
+its blocks (e.g. `content was list; block types: image, thinking`). After a model swap that tells the
+operator *why* there was no text; nothing the model wrote reaches a log or a response by this route. Under adb-004 it is not
 translated and reaches the generic 500 handler (adb-004 OQ-6: malformed response → 500).
 
 *Rejected:* reusing adb-004's `ProviderUnavailableError` — not on `main`, it would force a merge
@@ -61,23 +63,28 @@ the `str` path that works today (AC-9).
 
 **Dependency direction assumed (matches today's code):** `api → services → integrations`. The change
 adds no import: `_extract_text` and the exception use only builtins, so nothing new crosses a
-boundary. `openspec/specs/` capability files: none altered — no observable contract changes for
-`str` content, and the new failure is a 500 that adb-004 owns.
+boundary. `openspec/specs/` capability files: none altered. For non-blank `str` content nothing observable
+changes. A blank answer or classifier verdict used to flow on (an empty answer, or in-scope) and is now
+a 500 — reviewed: `openspec/specs/rag-chat-api/spec.md` has no scenario for either, so no capability
+file needs an edit; the 500's shape is adb-004's.
 
 ## Invariant → enforcement
 
 | AC | Invariant | Chokepoint | Proof |
 |---|---|---|---|
-| AC-5 | `generate` returns a non-blank `str` or raises; never any other type or a blank string. | `_extract_text` in `bedrock_provider.py` — `generate` has exactly one `return`, and it is the call to it. | `tests/integrations/generation/test_bedrock_provider.py`: parametrized over `content` in `""`, `"  \n"`, `[]`, `[{"type": "image"}]`, `[{"type": "text"}]`, `[{"type": "text", "text": 5}]`, `None`, `{}`, `7` — each raises `EmptyGenerationError`; and over valid shapes asserting `isinstance(result, str)` and non-blank. |
-| AC-8 | Change confined to `*_provider.py`; no SDK import outside them. | `tests/architecture/test_integration_boundaries.py` (existing) for the import half; the diff scope of the implementing PR for the "only provider file" half. | The existing architecture test run green. See Gates for what it does **not** cover. |
+| AC-5 | `generate` returns a non-blank `str` or raises; never any other type or a blank string. | `_extract_text` in `bedrock_provider.py` — `generate` has exactly one `return`, and it is the call to it. | `tests/integrations/generation/test_bedrock_provider.py`: parametrized over the ten no-text inputs of tasks 3.3 (`""`, `"  \n"`, `[]`, `[{"type": "image"}]`, `[{"type": "text"}]`, `[{"type": "text", "text": 5}]`, `[{"type": "text", "text": "  "}]`, `None`, `{}`, `7`) — each raises `EmptyGenerationError`; and over valid shapes asserting `isinstance(result, str)` and non-blank. |
+| AC-8 | No SDK/framework import outside `*_provider.py`. | `tests/architecture/test_integration_boundaries.py` (existing) — the one chokepoint. | The existing architecture test run green. |
+
+The ticket's stronger "change lives only in `*_provider.py`" is **not** an invariant of the spec: no gate
+can enforce it (see Gates). It is a process check, tasks 5.3.
 
 ## Gates this change adds
 
 **None added.** AC-8 leans on the existing `test_no_module_outside_provider_files_imports_a_raw_sdk_or_framework`.
 Stated honestly, what it rejects: any module outside `*_provider.py` importing `boto3`, `botocore`,
 `langchain*` or `llama_index*`. What still passes it: editing `app/services/generation.py` or any other
-file without such an import. So "the change lives only in `*_provider.py`" is **not** machine-enforced;
-it is verified by reading the implementing PR's file list (task N.3), and no new gate is promised.
+file without such an import. So "the production change lives only in `bedrock_provider.py`" is **not** machine-enforced;
+it is verified by reading the implementing PR's file list (task 5.3), and no new gate is promised.
 
 ## Risks / trade-offs
 

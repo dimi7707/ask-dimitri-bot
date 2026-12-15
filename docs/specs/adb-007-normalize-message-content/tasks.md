@@ -1,6 +1,7 @@
 # adb-007-normalize-message-content — tasks
 
-Ordered so the suite stays green at every step: a thin end-to-end slice (list of text blocks through
+Ordered so the suite is green at every commit (a red test and the code that turns it green land
+together, 2.2 + 2.3): a thin end-to-end slice (list of text blocks through
 `generate`) before the edge cases. No infrastructure is assumed — no migration, flag, queue or index.
 
 ## 1. Baseline
@@ -26,13 +27,14 @@ Ordered so the suite stays green at every step: a thin end-to-end slice (list of
 - [ ] 3.1 Tests: a non-blank `str` is returned verbatim (including leading/trailing whitespace, not
       stripped); a list of bare `str` elements; a mixed list (text blocks, `str` elements, an
       `{"type": "image"}` block) returns only the text, with no exception and no log record
-      (`caplog` empty) — **AC-1, AC-2, AC-3**, `tests/integrations/generation/test_bedrock_provider.py`
-- [ ] 3.2 Tests: `{"type": "text"}` with no `text`, and `{"type": "text", "text": 5}`, are ignored like
-      non-text blocks when other text is present — **AC-3**, same file
+      (`caplog` empty, captured under `caplog.at_level(logging.DEBUG)` so a debug log cannot hide) — **AC-1, AC-2, AC-3**, `tests/integrations/generation/test_bedrock_provider.py`
+- [ ] 3.2 Tests: `{"type": "text"}` with no `text`, `{"type": "text", "text": 5}`, and list elements
+      that are neither `str` nor `dict` (`None`, `7`) are ignored like non-text blocks when other text
+      is present, with no exception — **AC-3**, same file
 - [ ] 3.3 Tests: parametrized no-text inputs `""`, `"  \n"`, `[]`, `[{"type": "image"}]`,
       `[{"type": "text"}]`, `[{"type": "text", "text": 5}]`, `[{"type": "text", "text": "  "}]`,
-      `None`, `{}`, `7` each raise `EmptyGenerationError`; the error message contains none of the
-      input — **AC-4, AC-5**, same file
+      `None`, `{}`, `7` each raise `EmptyGenerationError`; the message names the content's type and
+      the list's block types (e.g. `image`) but contains none of the text of the input — **AC-4, AC-5**, same file
 - [ ] 3.4 Test: for every valid shape in 3.1 `isinstance(result, str)` and non-blank — **AC-5**, same
       file
 - [ ] 3.5 Add `EmptyGenerationError` and the blank/unexpected-type branch in `_extract_text`; 3.1–3.4
@@ -52,13 +54,15 @@ Ordered so the suite stays green at every step: a thin end-to-end slice (list of
 
 ## 5. Verify nothing else regressed
 
-- [ ] 5.1 Confirm each new test in 2.2, 3.x and 4.x fails against the unfixed provider (stash the
-      `bedrock_provider.py` change with a WIP commit, not `git stash`), so it guards the regression
-      instead of passing vacuously
+- [ ] 5.1 Confirm the list-content and no-text tests (2.2, 3.1 mixed/list cases, 3.2, 3.3, 3.4, 4.1,
+      4.2) fail against the unfixed provider — set the `bedrock_provider.py` change aside in a WIP
+      commit and check it out from `origin/main`, never `git stash` — so they guard the regression
+      instead of passing vacuously. The verbatim-`str` case (3.1) and 4.3 pass on unfixed code by design:
+      they are regression guards for behavior that must not change
 - [ ] 5.2 Run `tests/architecture/` and confirm green — **AC-8**
 - [ ] 5.3 Confirm the implementing PR's changed files are only `app/integrations/generation/bedrock_provider.py`
-      under `app/`, plus tests and the spec status/ticket ticks — **AC-8** (the half the architecture
-      test does not cover)
+      under `app/`, plus tests and the spec status/ticket ticks — the ticket's confinement constraint
+      (a process check; not an AC, since no gate can enforce it)
 - [ ] 5.4 Run the full suite and confirm it is green at the 1.1 count plus the new tests, with no
       existing assertion edited — **AC-9**; run lint
 - [ ] 5.5 Set the spec Status to `Implemented`, tick the ticket's acceptance criteria and close it
@@ -83,5 +87,5 @@ lint clean, `tests/architecture/` green.
 | AC-5 | 3.3, 3.4, 3.5 | `test_bedrock_provider.py`: raises for every no-text input incl. `None`/`{}`/`7`; `str` and non-blank for valid ones |
 | AC-6 | 4.1 | `test_generation.py`: list content gives the same results as `str` content |
 | AC-7 | 4.2, 4.3 | `test_generation.py`: no-text raises through `classify_scope`; `"MAYBE"` keeps the adb-003 fallback |
-| AC-8 | 5.2, 5.3 | `tests/architecture/test_integration_boundaries.py` + the PR file list |
+| AC-8 | 5.2 | `tests/architecture/test_integration_boundaries.py` |
 | AC-9 | 2.1, 5.4 | Existing suite unchanged and green |
