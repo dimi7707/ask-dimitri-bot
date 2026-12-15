@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Proposed |
+| **Status** | Implemented |
 | **Ticket** | [ticket.md](./ticket.md) (adb-011) |
 | **Type** | chore (lifecycle coherence) |
 | **Related** | adb-001, adb-002 (built the release contract), adb-004, adb-006 (also touch `app/main.py`) |

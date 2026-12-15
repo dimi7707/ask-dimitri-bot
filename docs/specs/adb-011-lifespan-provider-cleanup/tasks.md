@@ -7,26 +7,26 @@ release share one new file, `tests/api/test_lifespan.py`.
 
 ## 1. Baseline
 
-- [ ] 1.1 Run the full suite and record the passing count to compare against — `uv run pytest -q`
-- [ ] 1.2 Confirm the gap reproduces today: `with TestClient(app): ...` exits without any provider
+- [x] 1.1 Run the full suite and record the passing count to compare against — `uv run pytest -q`
+- [x] 1.2 Confirm the gap reproduces today: `with TestClient(app): ...` exits without any provider
       `close()` being called, and `reset_providers` is referenced by no module under `app/`
       (`grep -rn reset_providers app`)
 
 ## 2. Lambda stays out of the lifespan (lands first)
 
-- [ ] 2.1 New `tests/api/test_lifespan.py` with helpers: fake `Closeable` providers that count
+- [x] 2.1 New `tests/api/test_lifespan.py` with helpers: fake `Closeable` providers that count
       constructions and `close()` calls, wired through the factory functions in `app.api.deps` (the
       pattern `tests/api/test_deps.py` uses for `EngineHoldingVectorStore`). No
       `dependency_overrides`: they bypass the cache this change is about.
-- [ ] 2.2 `test_a_warm_lambda_invocation_reuses_the_previous_providers` — **AC-5**: call
+- [x] 2.2 `test_a_warm_lambda_invocation_reuses_the_previous_providers` — **AC-5**: call
       `app.main.handler` twice with an API Gateway event for `POST /chat`, assert both invocations were
       served by the same provider instances, each built once, and no `close()` ran between them
-- [ ] 2.3 `app/main.py`: `handler = Mangum(app, lifespan="off")` — **AC-5**. Passes immediately
+- [x] 2.3 `app/main.py`: `handler = Mangum(app, lifespan="off")` — **AC-5**. Passes immediately
       (behavior already holds today); its value is guarding task 3.
 
 ## 3. Shutdown releases the providers
 
-- [ ] 3.1 Add the tests to `tests/api/test_lifespan.py`. Red-first (fail before 3.2): the AC-1 and
+- [x] 3.1 Add the tests to `tests/api/test_lifespan.py`. Red-first (fail before 3.2): the AC-1 and
       AC-3 tests. Regression guards (already green before 3.2, they pin behavior against a future
       lifespan that builds at startup): the AC-2 and AC-6 tests. The AC-6 test differs from AC-2's
       only by also exiting the context.
@@ -48,16 +48,16 @@ release share one new file, `tests/api/test_lifespan.py`.
       - `test_two_failing_closes_are_logged_once_and_do_not_propagate` — **AC-3**: two spy providers
         whose `close()` raise (an `ExceptionGroup` from `reset_providers`); no propagation, one ERROR
         record
-- [ ] 3.2 `app/main.py`: add `logging`, `asynccontextmanager` and `AsyncIterator` imports, a module
+- [x] 3.2 `app/main.py`: add `logging`, `asynccontextmanager` and `AsyncIterator` imports, a module
       logger, the `lifespan` (empty startup; shutdown calls `deps.reset_providers()` inside
       `try/except Exception` with `logger.exception`), and `FastAPI(..., lifespan=lifespan)` —
       **AC-1, AC-2, AC-3, AC-6**. Import `deps` as a module (`from app.api import deps`) so the
       3.1 test patches the single definition.
-- [ ] 3.3 Re-run 2.2 and confirm it still passes with the lifespan installed — **AC-5**
+- [x] 3.3 Re-run 2.2 and confirm it still passes with the lifespan installed — **AC-5**
 
 ## 4. Capability spec
 
-- [ ] 4.1 `openspec/specs/provider-lifecycle/spec.md`: add requirement *Cached providers are released
+- [x] 4.1 `openspec/specs/provider-lifecycle/spec.md`: add requirement *Cached providers are released
       on application shutdown, and not between Lambda invocations* with scenarios for AC-1 (shutdown
       releases), AC-3 (a failing release does not block shutdown; AC-1 and AC-3 scenarios scoped to runtimes that deliver an ASGI lifespan shutdown, not Lambda) and AC-5 (warm invocation reuses
       providers) — keeps the capability spec from going stale the moment this ships, per
@@ -65,13 +65,13 @@ release share one new file, `tests/api/test_lifespan.py`.
 
 ## 5. Verify nothing else regressed
 
-- [ ] 5.1 Confirm each new test fails when its AC is violated. Red-first tests: temporarily remove
+- [x] 5.1 Confirm each new test fails when its AC is violated. Red-first tests: temporarily remove
       the `lifespan=` argument (AC-1 and AC-3 tests fail). Guards: temporarily make the lifespan
       construct a provider at startup (AC-2 and AC-6 tests fail), and temporarily set `Mangum(app)`
       with the lifespan installed (2.2 fails). Revert all.
-- [ ] 5.2 Run the full suite and confirm it is green at the baseline count plus the new tests —
+- [x] 5.2 Run the full suite and confirm it is green at the baseline count plus the new tests —
       **AC-4** — the existing suite is the evidence for unchanged routes (the repo defines no lint command, so none is run)
-- [ ] 5.3 Tick the ticket's acceptance criteria, set `spec.md` Status to `Implemented`, and close it
+- [x] 5.3 Tick the ticket's acceptance criteria, set `spec.md` Status to `Implemented`, and close it
 
 ---
 
