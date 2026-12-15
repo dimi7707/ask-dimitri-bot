@@ -41,66 +41,73 @@ Verified against `main` (3440d2f):
 
 ## Acceptance criteria
 
-- **AC-1** — WHEN a `/chat` request completes with a response, the system SHALL emit exactly **one**
-  summary record, as a single line of valid JSON on stdout.
+- **AC-1** — WHEN a `/chat` request completes with a normal answer (any of the three `answered_by`
+  values), the system SHALL emit exactly **one** summary record, as a single line of valid JSON on
+  stdout. IF a provider failure aborts the request, THEN no summary record is emitted (failure
+  logging belongs to adb-004).
 - **AC-2** — The summary record SHALL contain `request_id`, `language`, `in_scope`, `answered_by`,
-  `latency_ms` (total) and per-stage latencies for the stages that ran (scope classifier,
-  embedding+retrieval, generation).
+  total `latency_ms` and a latency in ms for each stage that ran (scope classifier,
+  embedding+retrieval, generation). The key of a stage that did not run SHALL be absent, not `null`.
 - **AC-3** — WHEN retrieval ran, the summary record SHALL contain `best_score`,
-  `chunks_retrieved` and `chunks_over_threshold`; WHEN retrieval did not run
-  (`answered_by="scope_guard"`), those fields SHALL be absent.
+  `chunks_retrieved`, `chunks_over_threshold` and `similarity_threshold` (the value in force);
+  WHEN retrieval did not run (`answered_by="scope_guard"`), those four keys SHALL be absent.
 - **AC-4** — `answered_by` SHALL be `scope_guard` when the classifier declined the question,
   `threshold_guard` when retrieval ran but `best_score` was below `SIMILARITY_THRESHOLD`, and
   `generation` when an answer was generated.
 - **AC-5** *(invariant)* — No log record emitted on the `/chat` path SHALL contain the text of the
   question or the text of any retrieved chunk.
-- **AC-6** *(invariant)* — All log records of one request SHALL carry the same `request_id`,
-  including those emitted by `classify_scope`; two different requests SHALL have different ids.
-  WHEN running under Lambda, the id SHALL be the invocation's request id; otherwise a UUID.
+- **AC-6** *(invariant)* — All application log records emitted while handling one HTTP request
+  (any route, including `/health`) SHALL carry the same `request_id`, including those emitted by
+  `classify_scope`; two different requests SHALL have different ids. WHEN running under Lambda, the
+  id SHALL be the invocation's request id; otherwise a UUID. The id SHALL NOT be returned to the
+  client.
 - **AC-7** — The summary record's content SHALL NOT depend on `INCLUDE_DEBUG_CONTEXT`.
-- **AC-8** — The system SHALL read the log level from the `LOG_LEVEL` environment variable and emit
-  application logs as JSON, without installing a duplicate handler when the runtime has already
-  installed one on the root logger.
+- **AC-8** — The system SHALL read the log level from the `LOG_LEVEL` environment variable
+  (default `INFO`) and emit all application logs as JSON, without installing a duplicate handler
+  when the runtime has already installed one on the root logger. IF `LOG_LEVEL` is not a valid
+  level name, THEN the system SHALL fall back to `INFO` and log a warning, and SHALL NOT fail to
+  start. A level above `INFO` suppresses the summary record; this is accepted.
 - **AC-9** — The status, body and headers of every `/chat` response, and the provider call
   sequence, SHALL be unchanged.
 
 ## Open questions
 
-Raised by the blindspot pass; each must be resolved with the requester before planning.
+Raised by the blindspot pass and resolved with the requester. All **Closed**.
 
-### OQ-1 — Summary record when the request fails
-AC-1 says "completes with a response". If a provider raises mid-request (adb-004 turns that into
-429/503/500), is a summary still emitted? If not, failed requests are invisible to the calibration
-queries (survivorship bias); if so, `answered_by` needs a value the ticket doesn't list.
+### OQ-1 — Summary record when the request fails — **Closed**
+**Decision:** no summary on failure; only requests that complete with a normal answer are logged.
+Provider failures are adb-004's ERROR log. Accepted trade-off: failed requests are absent from
+calibration queries. Drives AC-1.
 
-### OQ-2 — Value of absent fields and unrun stages
-For `scope_guard`, the ticket says no `best_score`/`chunks_*`. For stage latencies of stages that
-did not run (no embedding on `scope_guard`, no generation on `threshold_guard`): omit the key, or
-emit `null`? Logs Insights queries differ.
+### OQ-2 — Absent fields and unrun stages — **Closed**
+**Decision:** omit the key (no `null`), matching the ticket's "no `best_score`" wording. Drives
+AC-2, AC-3.
 
-### OQ-3 — Summary suppressed by `LOG_LEVEL`
-If the summary is INFO and an operator sets `LOG_LEVEL=WARNING`, the calibration data silently
-disappears. Is that acceptable, or must the summary be emitted regardless of `LOG_LEVEL`?
+### OQ-3 — Summary suppressed by `LOG_LEVEL` — **Closed**
+**Decision:** acceptable; the summary is INFO, default level INFO, and raising the level silences
+it. One mechanism, standard behavior. Drives AC-8.
 
-### OQ-4 — Invalid `LOG_LEVEL`
-A typo (`LOG_LEVEL=verbose`): fail at startup, or fall back to a default? Failing a Lambda cold
-start over a logging typo is costly; silently ignoring hides the misconfiguration.
+### OQ-4 — Invalid `LOG_LEVEL` — **Closed**
+**Decision:** fall back to `INFO` and log a warning; never fail a cold start over a typo. Drives
+AC-8.
 
-### OQ-5 — Record the configured threshold?
-`best_score` is only interpretable against the `SIMILARITY_THRESHOLD` in force, and that value will
-change during calibration. The ticket doesn't list it. Add `similarity_threshold` to the record?
+### OQ-5 — Record the configured threshold — **Closed**
+**Decision:** add `similarity_threshold` whenever retrieval ran, since `best_score` is only
+interpretable against the value in force and it will change during calibration. Drives AC-3.
 
-### OQ-6 — Echo `request_id` to the client?
-Returning it (e.g. an `X-Request-ID` header) would let a user report a failing request, but AC-9
-and the ticket say the HTTP response does not change.
+### OQ-6 — Echo `request_id` to the client — **Closed**
+**Decision:** no; the HTTP response does not change. A follow-up may add a header if support needs
+it. Drives AC-6, AC-9.
 
-### OQ-7 — Which requests are covered?
-`/health` and 422 validation failures never reach the `/chat` handler. Does the `request_id`
-correlation and JSON format apply app-wide, with only the summary record specific to `/chat`?
+### OQ-7 — Which requests are covered — **Closed**
+**Decision:** JSON format and `request_id` are app-wide (including `/health`); only the summary
+record is specific to `/chat`. Requests that fail validation (422) never reach the handler and get
+no summary. Drives AC-6.
 
-### OQ-8 — Coordination with adb-004 / adb-010
-Both edit `chat.py`; adb-004's spec is still open. Merge order, and who owns the failure-path
-record (OQ-1), must be settled so the two don't both log or both skip.
+### OQ-8 — Coordination with adb-004 / adb-010 — **Closed**
+**Decision:** assume adb-004 merges first; otherwise rebase. Because of OQ-1, adb-005 does not
+depend on adb-004's handler and the two never log the same event. adb-010 adds `rate_limit` to
+`answered_by` if this lands first.
 
 ## Constraints from the repo's own rules
 
