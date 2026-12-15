@@ -8,13 +8,51 @@ from app.integrations.errors import THROTTLING_ERROR_CODES, ProviderThrottledErr
 NO_CONTEXT_PLACEHOLDER = "(no se recuperó contexto para esta pregunta)"
 
 
+class EmptyGenerationError(Exception):
+    """The model answered, but with no text — nothing usable to return as an answer.
+
+    Local to this provider on purpose: an empty generation is not an outage, so it is not one of the
+    translated `ProviderThrottledError`/`ProviderUnavailableError`, and surfaces as a generic 500.
+    """
+
+
 def _extract_text(content: object) -> str:
-    """Reduce `message.content` to the plain text the `GenerationProvider` contract promises."""
+    """Reduce `message.content` to the non-blank plain text the `GenerationProvider` contract promises.
+
+    `ChatBedrock` returns a `str` for Nova, but a list of blocks for Anthropic models with thinking or
+    citations on. Text parts — a `str` element, or a `{"type": "text", "text": <str>}` block — are
+    joined with no separator, the way the model emitted them; every other element is dropped silently,
+    because non-text blocks are expected there, not anomalies. Non-blank text is returned verbatim.
+
+    Raises `EmptyGenerationError` when nothing but blankness is left, and for any `content` that is
+    neither `str` nor list. The message carries the content's type and a list's length only: block
+    `type` values and text come from the model, so they are kept out of it (and out of the logs).
+    """
     if isinstance(content, str):
-        return content
-    return "".join(
-        block["text"] for block in content if isinstance(block, dict) and block.get("type") == "text"
-    )
+        text = content
+    elif isinstance(content, list):
+        text = "".join(
+            part
+            for element in content
+            if (part := _text_of(element)) is not None
+        )
+    else:
+        text = ""
+
+    if not text.strip():
+        detail = f"content: {type(content).__name__}"
+        if isinstance(content, list):
+            detail += f", {len(content)} items"
+        raise EmptyGenerationError(f"generation returned no text ({detail})")
+    return text
+
+
+def _text_of(element: object) -> str | None:
+    if isinstance(element, str):
+        return element
+    if isinstance(element, dict) and element.get("type") == "text" and isinstance(element.get("text"), str):
+        return element["text"]
+    return None
 
 
 class BedrockGenerationProvider:
