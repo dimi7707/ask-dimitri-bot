@@ -27,14 +27,18 @@ together, 2.2 + 2.3): a thin end-to-end slice (list of text blocks through
 - [ ] 3.1 Tests: a non-blank `str` is returned verbatim (including leading/trailing whitespace, not
       stripped); a list of bare `str` elements; a mixed list (text blocks, `str` elements, an
       `{"type": "image"}` block) returns only the text, with no exception and no log record
-      (`caplog` empty, captured under `caplog.at_level(logging.DEBUG)` so a debug log cannot hide) — **AC-1, AC-2, AC-3**, `tests/integrations/generation/test_bedrock_provider.py`
+      (`caplog` empty, captured under `caplog.at_level(logging.DEBUG)` so a debug log cannot hide);
+      a zero-width-space `str` (`"\u200b"`) is returned, not raised (AC-4's "whitespace is what
+      `strip()` removes") — **AC-1, AC-2, AC-3**, `tests/integrations/generation/test_bedrock_provider.py`
 - [ ] 3.2 Tests: `{"type": "text"}` with no `text`, `{"type": "text", "text": 5}`, and list elements
       that are neither `str` nor `dict` (`None`, `7`) are ignored like non-text blocks when other text
-      is present, with no exception — **AC-3**, same file
+      is present, with no exception and an empty `caplog` (DEBUG) — **AC-3**, same file
 - [ ] 3.3 Tests: parametrized no-text inputs `""`, `"  \n"`, `[]`, `[{"type": "image"}]`,
       `[{"type": "text"}]`, `[{"type": "text", "text": 5}]`, `[{"type": "text", "text": "  "}]`,
-      `None`, `{}`, `7` each raise `EmptyGenerationError`; the message names the content's type and
-      the list's block types (e.g. `image`) but contains none of the text of the input — **AC-4, AC-5**, same file
+      `None`, `{}`, `7` each raise `EmptyGenerationError`; the message names the content's type (and a list's
+      length) only; extra cases carry a sentinel that must not appear in it —
+      `[{"type": "image", "x": "SENTINEL"}]`, `[{"type": "text", "text": 5, "x": "SENTINEL"}]`,
+      `[{"type": "SENTINEL"}]` — **AC-4, AC-5**, same file
 - [ ] 3.4 Test: for every valid shape in 3.1 `isinstance(result, str)` and non-blank — **AC-5**, same
       file
 - [ ] 3.5 Add `EmptyGenerationError` and the blank/unexpected-type branch in `_extract_text`; 3.1–3.4
@@ -46,7 +50,8 @@ together, 2.2 + 2.3): a thin end-to-end slice (list of text blocks through
       fake chat model: `generate_answer` returns the same string for list content as for the
       equivalent `str`; `classify_scope` returns `False` for `[{"type": "text", "text": "OUT_OF_SCOPE"}]`
       and `True` for `IN_SCOPE` — **AC-6**
-- [ ] 4.2 Test: `classify_scope` and `generate_answer` over a provider whose content has no text raise
+- [ ] 4.2 Test: `classify_scope` and `generate_answer` over the **real** `BedrockGenerationProvider`
+      (fake chat model) whose content has no text raise
       `EmptyGenerationError`, and `classify_scope` does not log the adb-003 unrecognized-verdict
       warning nor return `True` — **AC-7**
 - [ ] 4.3 Test: a non-blank unrecognized verdict (`"MAYBE"`) still returns `True` and still logs the
@@ -64,7 +69,7 @@ together, 2.2 + 2.3): a thin end-to-end slice (list of text blocks through
       under `app/`, plus tests and the spec status/ticket ticks — the ticket's confinement constraint
       (a process check; not an AC, since no gate can enforce it)
 - [ ] 5.4 Run the full suite and confirm it is green at the 1.1 count plus the new tests, with no
-      existing assertion edited — **AC-9**; run lint
+      existing assertion edited — **AC-9** (the repo defines no lint command)
 - [ ] 5.5 Set the spec Status to `Implemented`, tick the ticket's acceptance criteria and close it
 
 ---
@@ -74,7 +79,7 @@ together, 2.2 + 2.3): a thin end-to-end slice (list of text blocks through
 **This spec PR** (docs only): spec, plan, and tasks reviewed and merged.
 
 **The implementing PR**: every task above checked, every AC covered by a named test, suite green,
-lint clean, `tests/architecture/` green.
+`tests/architecture/` green.
 
 ## AC coverage
 

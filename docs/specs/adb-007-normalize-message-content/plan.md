@@ -32,13 +32,16 @@ changes a contract nothing else needs changed.
 
 ### The no-text error is local: `EmptyGenerationError(Exception)` in `bedrock_provider.py`
 
-The provider-local exception named in the spec (OQ-1). Its message is fixed text plus diagnostics
-that are never model output: the Python type name of `content` and, for a list, the `type` values of
-its blocks (e.g. `content was list; block types: image, thinking`). After a model swap that tells the
-operator *why* there was no text; nothing the model wrote reaches a log or a response by this route. Under adb-004 it is not
+The provider-local exception named in the spec (OQ-1). Its message is fixed text plus two
+diagnostics that cannot carry model output: the Python type name of `content` (`type(content).__name__`)
+and, for a list, its length (e.g. `generation returned no text (content: list, 2 items)`). Block `type`
+values are deliberately **not** included: they come from the model response and are unbounded, and
+OQ-6 promised ignored blocks leave no trace. That is enough to tell `None` from an empty list from a
+list of non-text blocks after a model swap; nothing the model wrote reaches a log or a response by
+this route. Under adb-004 it is not
 translated and reaches the generic 500 handler (adb-004 OQ-6: malformed response → 500).
 
-*Rejected:* reusing adb-004's `ProviderUnavailableError` — not on `main`, it would force a merge
+*Rejected:* reusing adb-004's `ProviderUnavailableError` — not yet in code on `main`, it would force a merge
 order, and an empty generation is not an outage. *Rejected:* a base `ProviderError` — adb-004
 already rejected one because nothing would catch it. *Rejected:* returning `""` — the symptom is
 the ticket's very problem moved one layer down.
@@ -65,8 +68,8 @@ the `str` path that works today (AC-9).
 adds no import: `_extract_text` and the exception use only builtins, so nothing new crosses a
 boundary. `openspec/specs/` capability files: none altered. For non-blank `str` content nothing observable
 changes. A blank answer or classifier verdict used to flow on (an empty answer, or in-scope) and is now
-a 500 — reviewed: `openspec/specs/rag-chat-api/spec.md` has no scenario for either, so no capability
-file needs an edit; the 500's shape is adb-004's.
+a 500 — reviewed: `openspec/specs/rag-chat-api/spec.md` has only the scenario that a valid question
+returns a non-empty `answer` string, which this change reinforces, so no capability file needs an edit; the 500's shape is adb-004's.
 
 ## Invariant → enforcement
 
@@ -100,7 +103,11 @@ it is verified by reading the implementing PR's file list (task 5.3), and no new
 
 ## Rollout & rollback
 
-No flag, no migration, no ordering constraint with adb-004 or any other open spec. Behavior for
+No flag, no migration. adb-004's spec is merged to `main` (its code is not); its plan reads
+`message.content` *outside* the `try` that translates provider failures. That placement is a
+constraint on both merge orders: `_extract_text` must stay outside any such `try`, or
+`EmptyGenerationError` would be mistranslated as an outage. With it respected, there is no ordering
+constraint with adb-004 or any other open spec. Behavior for
 non-blank `str` content, the only shape in use today, is identical. Rollback is a revert of the single
 commit. Post-deploy signal: none needed for Nova Micro; after a model swap, `/chat` returning a normal
 answer (not 500) is the signal.

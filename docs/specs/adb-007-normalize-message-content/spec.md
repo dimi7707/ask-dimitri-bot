@@ -5,7 +5,7 @@
 | **Status** | Proposed |
 | **Ticket** | [ticket.md](./ticket.md) (adb-007) |
 | **Type** | bug (latent) / chore |
-| **Related** | adb-004 (provider error handling — spec PR open; decides how a non-outage provider failure surfaces), adb-003 (`classify_scope` unrecognized-verdict fallback) |
+| **Related** | adb-004 (provider error handling — spec merged, code not; decides how a non-outage provider failure surfaces; `generate`'s `message.content` read must stay outside its translation `try`), adb-003 (`classify_scope` unrecognized-verdict fallback) |
 
 ## Problem
 
@@ -81,7 +81,7 @@ Raised by the blindspot pass and resolved with the requester before planning.
 
 ### OQ-1 — What is raised when no text comes back? — **Closed**
 
-adb-004's domain errors are not on `main`, and its OQ-6 says a malformed provider response surfaces
+adb-004's spec is merged but its domain errors are not in code on `main`, and its OQ-6 says a malformed provider response surfaces
 as 500, not a translated outage.
 
 **Decision:** a provider-local exception defined in `bedrock_provider.py`. No coupling to adb-004's
