@@ -35,62 +35,60 @@ today.
 
 ## Acceptance criteria
 
-> Drafted from the ticket's five checkboxes. AC-5 and AC-6 depend on OQ-1 and OQ-2, which the
-> blindspot pass raised; their wording is provisional until those are closed.
-
 - **AC-1** — WHEN the application shuts down after having served traffic, the system SHALL close
   every cached provider and leave every provider cache empty.
 - **AC-2** *(invariant)* — WHEN the application starts, the system SHALL NOT construct any provider
   (embedder, vector store or generator): the provider caches are as empty after startup as before.
 - **AC-3** — IF releasing providers raises during shutdown, THEN the system SHALL log the failure
-  at **ERROR** level and SHALL NOT propagate it, so shutdown completes.
+  at **ERROR** level, with its traceback, and SHALL NOT propagate it, so shutdown completes.
 - **AC-4** — The system SHALL leave the routes, status codes, response bodies and the existing test
   suite unchanged in behavior.
-- **AC-5** *(invariant, provisional — OQ-1)* — WHILE the application runs under AWS Lambda, the
+- **AC-5** *(invariant)* — WHILE the application runs under AWS Lambda, the
   system SHALL NOT release the cached providers between invocations: a warm invocation reuses the
-  providers the previous one built.
+  providers the previous one built (the same instances, with no `close()` called between them).
 - **AC-6** — WHEN shutdown occurs with no provider ever constructed, the system SHALL complete
   without constructing one.
 
 ## Open questions
 
-### OQ-1 — Mangum runs the lifespan on *every* Lambda invocation, not once per environment — **Open**
+Raised by the blindspot pass; all resolved with the requester before planning.
 
-The ticket (item 3) asks to "confirm how `Mangum(app)` treats the lifespan (`lifespan="auto"`)
-and that normal Lambda behavior does not change". Reading Mangum's `adapter.py:__call__`: with
-`"auto"` or `"on"`, **each handler invocation** opens a `LifespanCycle` — startup before the HTTP
-cycle, shutdown after it. So adding a lifespan whose shutdown calls `reset_providers()`, with
-`Mangum(app)` left as is, would release and rebuild all three providers after every single
-invocation. That silently undoes adb-002 (one pool per warm environment) and `provider-lifecycle`'s
-"a warm invocation creates no new connection pool" scenario — the opposite of the ticket's intent.
+### OQ-1 — Mangum runs the lifespan on *every* Lambda invocation, not once per environment — **Closed**
 
-Options: (a) `Mangum(app, lifespan="off")` — Lambda never runs the lifespan; uvicorn/compose/tests
-still do, since they speak ASGI lifespan directly; (b) keep `"auto"` and make shutdown skip release
-under Lambda (env sniffing in app code); (c) skip the lifespan entirely (abandon the ticket).
+The ticket (item 3) asked to confirm how `Mangum(app)` treats the lifespan. Reading Mangum's
+`adapter.py:__call__`: with `"auto"` or `"on"`, **each handler invocation** opens a `LifespanCycle`
+(startup before the HTTP cycle, shutdown after). A lifespan whose shutdown calls
+`reset_providers()`, with `Mangum(app)` left as is, would release and rebuild all three providers
+after every invocation — silently undoing adb-002 and `provider-lifecycle`'s "a warm invocation
+creates no new connection pool" scenario.
 
-### OQ-2 — How is "Lambda does not release" proven at the HTTP/handler layer? — **Open**
+**Decision: `Mangum(app, lifespan="off")`.** Lambda never runs the lifespan, so its behavior does not
+change (AC-5); uvicorn, `docker compose` and the test client speak ASGI lifespan directly and do run
+it (AC-1). *Rejected:* keeping `"auto"` and skipping release under Lambda via environment sniffing
+(infrastructure leaking into app logic, fragile); dropping the ticket (loses the local-shutdown value).
 
-AC-5 must become a test, not a comment. Candidate: invoke `app.main.handler` twice with an API
-Gateway event and assert the provider caches were not emptied between the two calls, plus an
-assertion that `handler.lifespan == "off"` is *not* the proof (that is implementation).
+### OQ-2 — How is "Lambda does not release" proven? — **Closed**
 
-### OQ-3 — What does the failure log contain? — **Open**
+**Decision:** a test invokes `app.main.handler` twice with an API Gateway event and fake providers,
+asserting the same instances are served and none was closed between invocations. *Rejected:* asserting
+on Mangum's `lifespan` setting — implementation detail that would not catch a behavioral regression.
 
-AC-3 logs at ERROR. Provider close errors can carry connection strings or hostnames in their
-message. Log with traceback (`logger.exception`), or the exception type only? The repo has no PII
-policy yet (see adb-003 AC-6, roadmap C9).
+### OQ-3 — What does the failure log contain? — **Closed**
 
-### OQ-4 — Does a blocking `close()` belong on the event loop at shutdown? — **Open**
+**Decision: `logger.exception` (ERROR with traceback).** Shutdown happens once and is read only by the
+operator; the project has no PII policy yet and these are infrastructure errors, not user text.
+*Rejected:* exception type only — hides the cause that makes the log useful.
 
-`reset_providers()` is synchronous and `Closeable.close()` can touch the network (engine dispose).
-Run it inline in the async lifespan (simple, blocks only a loop that is shutting down) or offload
-to a thread. Also: is any bound on how long shutdown may take required (AC states a number?)
+### OQ-4 — Does a blocking `close()` belong on the event loop at shutdown? — **Closed**
 
-### OQ-5 — Ordering with adb-004 and adb-006, which also edit `app/main.py` — **Open**
+**Decision: inline, no thread, no extra timeout.** It only blocks a loop that is already shutting down,
+and uvicorn imposes its own graceful-shutdown bound. *Rejected:* a threadpool — complexity the use
+case does not ask for.
 
-adb-006 (spec branch already exists) changes the `FastAPI(...)` construction (CORS, docs toggle),
-the same line this change must touch to pass `lifespan=`. Merge order decides who rebases; the
-ticket says "same agent or in series". Confirm series and which goes first.
+### OQ-5 — Ordering with adb-004 and adb-006, which also edit `app/main.py` — **Closed**
+
+**Decision: in series, not coupled.** This spec assumes the current `main.py`; whichever of the three
+implements second rebases onto the first. Nothing in the plan depends on adb-006's content.
 
 ## Constraints from the repo's own rules
 
