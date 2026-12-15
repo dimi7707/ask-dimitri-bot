@@ -58,7 +58,7 @@ release share one new file, `tests/api/test_lifespan.py`.
       argument (3.1 tests fail) and temporarily set `Mangum(app)` with the lifespan installed (2.2
       fails). Revert both.
 - [ ] 5.2 Run the full suite and confirm it is green at the baseline count plus the new tests —
-      **AC-4**; run `make lint` (or the repo's lint command) and confirm clean
+      **AC-4** (the repo defines no lint command, so none is run)
 - [ ] 5.3 Tick the ticket's acceptance criteria, set `spec.md` Status to `Implemented`, and close it
 
 ---
@@ -67,8 +67,7 @@ release share one new file, `tests/api/test_lifespan.py`.
 
 **This spec PR** (docs only): spec, plan, and tasks reviewed and merged.
 
-**The implementing PR**: every task above checked, every AC covered by a named test, suite green, lint
-clean.
+**The implementing PR**: every task above checked, every AC covered by a named test, suite green.
 
 ## AC coverage
 
