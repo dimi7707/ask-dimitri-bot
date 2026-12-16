@@ -116,7 +116,8 @@ curl http://localhost:8000/health
 # {"status":"healthy"}
 ```
 
-Interactive API docs are at <http://localhost:8000/docs>.
+Interactive API docs are at <http://localhost:8000/docs> (served only while `ENABLE_API_DOCS=true`, which
+`.env.example` sets; they are off by default — see the configuration reference).
 
 `make up` creates the `askdimitri-documents` bucket in LocalStack automatically
 (`docker/localstack/init-s3.sh`) and applies the Alembic migrations, which install the `vector`
@@ -226,6 +227,8 @@ environment variable. See `.env.example` for a ready-to-copy local set.
 | `SIMILARITY_THRESHOLD` | `0.6` | Below this best score, the assistant declines instead of generating |
 | `SIMILARITY_TOP_K` | `5` | Chunks requested from the vector store |
 | `INCLUDE_DEBUG_CONTEXT` | `false` | Adds `debug_context` (chunks + scores) to `/chat` responses |
+| `CORS_ALLOWED_ORIGINS` | *(empty)* | Origins a browser may call the API from, comma-separated (`https://a.com, http://localhost:4321`). Empty means no CORS at all. Each entry must be exactly `scheme://host[:port]` — lowercase, no path or trailing slash, no default port (`:80`/`:443`); `*` and anything else are rejected at startup. Only `GET`, `POST`, `OPTIONS` and the `Content-Type` header are allowed, and never credentials |
+| `ENABLE_API_DOCS` | `false` | Serves `/docs`, `/redoc` and `/openapi.json`. Off by default because behind the API Gateway proxy they would be public. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off`, `t`/`f`, `y`/`n`; any other value fails startup |
 | `CHUNK_SIZE` / `CHUNK_OVERLAP` | `512` / `50` | Chunking, in tokens, at ingestion time |
 | `STORAGE_PROVIDER` | `s3` | Selects the storage implementation |
 | `EMBEDDING_PROVIDER` | `bedrock` | Selects the embedding implementation |
@@ -325,7 +328,9 @@ curl -XPOST "http://localhost:9000/2015-03-31/functions/function/invocations" -d
    VPC endpoints (`com.amazonaws.<region>.bedrock-runtime` and an S3 gateway endpoint) — VPC
    endpoints are cheaper and keep the traffic off the public internet.
 5. **Environment variables**: `DATABASE_URL`, `S3_BUCKET_NAME`, `AWS_REGION`, `BEDROCK_MODEL_ID`,
-   `EMBEDDING_MODEL_ID`, `SIMILARITY_THRESHOLD`, `SIMILARITY_TOP_K`. Leave `S3_ENDPOINT_URL`
+   `EMBEDDING_MODEL_ID`, `SIMILARITY_THRESHOLD`, `SIMILARITY_TOP_K`, and `CORS_ALLOWED_ORIGINS` set to
+   the origin of the page that calls the bot. Leave `ENABLE_API_DOCS` unset so `/docs`, `/redoc` and
+   `/openapi.json` stay closed. Leave `S3_ENDPOINT_URL`
    **unset** so boto3 talks to real S3, and leave `INCLUDE_DEBUG_CONTEXT` unset (or `false`) in
    production — it exposes raw document chunks in the response.
 6. **Execution role** — attach a policy granting:
@@ -341,7 +346,9 @@ curl -XPOST "http://localhost:9000/2015-03-31/functions/function/invocations" -d
    `GET /health` — Mangum handles the routing inside FastAPI.
 3. Deploy to a stage and note the invoke URL. Point Postman's `base_url` at it to run the same
    collection against AWS.
-4. Before exposing it publicly, add throttling on the stage. WAF and per-IP rate limiting are
+4. **Do not configure CORS here.** The app answers preflights and adds the CORS headers itself
+   (`CORS_ALLOWED_ORIGINS`, step 5); configuring it in API Gateway as well would duplicate it.
+5. Before exposing it publicly, add throttling on the stage. WAF and per-IP rate limiting are
    noted as future work and are not configured here.
 
 ### 7. Ingestion in production

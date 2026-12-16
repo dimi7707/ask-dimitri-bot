@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 from pydantic import ValidationError
 
@@ -187,3 +189,13 @@ def test_enable_api_docs_rejects_invalid_value(monkeypatch, value):
 
     with pytest.raises(ValidationError, match="enable_api_docs"):
         Settings(_env_file=None)
+
+
+def test_env_example_loads_and_enables_docs_and_the_local_astro_origin():
+    """The template is copied to `.env` by every developer, so it must always be a valid configuration."""
+    template = Path(__file__).resolve().parents[2] / ".env.example"
+
+    settings = Settings(_env_file=template)
+
+    assert settings.enable_api_docs is True
+    assert settings.cors_allowed_origins == ["http://localhost:4321"]
