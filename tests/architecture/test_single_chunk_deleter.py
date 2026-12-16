@@ -103,7 +103,8 @@ def _violations(modules: dict[str, str]) -> list[str]:
             if filename == PERMITTED_FILE and scope == PERMITTED_SCOPE:
                 permitted_hits += 1
             else:
-                problems.append(f"{filename}:{lineno}: deletes chunks outside {PERMITTED_SCOPE} (in {scope or 'module'})")
+                where = scope or "module"
+                problems.append(f"{filename}:{lineno}: deletes chunks outside {PERMITTED_SCOPE} (in {where})")
     if permitted_hits != 1:
         problems.append(f"{PERMITTED_SCOPE} must contain exactly one chunk deletion, found {permitted_hits}")
     return problems
@@ -163,7 +164,10 @@ BYPASSES = {
     ),
     "raw DELETE string": "def purge(session):\n    session.execute('DELETE FROM document_chunks')\n",
     "raw TRUNCATE string": "def purge(session):\n    session.execute('truncate table document_chunks')\n",
-    "f-string DELETE": "def purge(session, doc):\n    session.execute(f\"DELETE FROM document_chunks WHERE document_id = '{doc}'\")\n",
+    "f-string DELETE": (
+        "def purge(session, doc):\n"
+        "    session.execute(f\"DELETE FROM document_chunks WHERE document_id = '{doc}'\")\n"
+    ),
     "CTE with DELETE": (
         "def purge(session):\n"
         "    session.execute('WITH gone AS (SELECT id FROM document_chunks) DELETE FROM document_chunks USING gone')\n"

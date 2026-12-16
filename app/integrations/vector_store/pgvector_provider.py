@@ -1,10 +1,11 @@
 import uuid
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from sqlalchemy import create_engine, delete, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.exc import OperationalError, TimeoutError as PoolTimeoutError
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from sqlmodel import Session
 
 from app.integrations.errors import ProviderUnavailableError
@@ -54,7 +55,7 @@ class PgVectorStoreProvider:
         leaving the previous registry row and chunks exactly as they were.
         """
         document_uuid = uuid.UUID(document_id)
-        ingested_at = datetime.now(timezone.utc)
+        ingested_at = datetime.now(UTC)
         with self._session() as session:
             try:
                 registry_row = {

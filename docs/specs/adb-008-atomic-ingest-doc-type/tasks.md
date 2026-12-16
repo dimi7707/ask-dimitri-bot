@@ -135,8 +135,7 @@ stack (`make up`).
       plus the new tests, with **no** pgvector test skipped (the pgvector module skips silently when
       Postgres is unreachable and the repo has no CI, so this manual check is the gate for AC-1,
       AC-2 and AC-7)
-- [x] 6.3 No linter or formatter is configured in `pyproject.toml` or the `Makefile` today; there is
-      nothing to run here beyond the suite
+- [x] 6.3 `uv run ruff check .` (added by adb-009 after this spec was written) is clean
 - [x] 6.4 Smoke test (run with an explicit malformed key only; no Bedrock call was made, see PR): `make ingest ARGS="documents/cv/cv.pdf documents/cv.pdf"` ingests the first as
       `doc_type=cv` and warns on the second with exit 0
 - [ ] 6.5 Tick the ticket's acceptance criteria and close it

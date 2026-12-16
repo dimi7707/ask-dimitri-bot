@@ -3,6 +3,7 @@ import uuid
 
 import pytest
 from sqlalchemy import create_engine, text
+from sqlalchemy.exc import IntegrityError
 
 from app.integrations.vector_store.base import EmbeddedChunk
 from app.models.documents import EMBEDDING_DIMENSIONS
@@ -167,7 +168,7 @@ def test_replace_document_failure_keeps_previous_registry_row_and_chunks(provide
     # The second chunk violates NOT NULL, so the database rejects it at flush — after the registry
     # upsert, the delete and the first insert have already run inside the transaction.
     broken = EmbeddedChunk(chunk_text=None, embedding=_vector(1.0), chunk_index=1)
-    with pytest.raises(Exception):
+    with pytest.raises(IntegrityError):
         provider.replace_document(
             document_id, "renamed.pdf", "intereses", "v2", [_chunk("new chunk", 1.0, index=0), broken]
         )
@@ -205,7 +206,7 @@ def test_replace_document_failure_for_a_new_document_leaves_no_registry_row(prov
     document_id = str(uuid.uuid4())
     broken = EmbeddedChunk(chunk_text=None, embedding=_vector(1.0), chunk_index=0)
 
-    with pytest.raises(Exception):
+    with pytest.raises(IntegrityError):
         provider.replace_document(document_id, "cv.pdf", "cv", "v1", [broken])
 
     assert _registry_row(document_id) is None

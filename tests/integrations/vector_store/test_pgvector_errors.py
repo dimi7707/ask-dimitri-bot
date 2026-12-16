@@ -7,7 +7,8 @@ and always run.
 from contextlib import contextmanager
 
 import pytest
-from sqlalchemy.exc import OperationalError, ProgrammingError, TimeoutError as PoolTimeoutError
+from sqlalchemy.exc import OperationalError, ProgrammingError
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 
 from app.integrations.errors import ProviderUnavailableError
 from app.integrations.vector_store.pgvector_provider import PgVectorStoreProvider

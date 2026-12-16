@@ -209,6 +209,25 @@ exercised manually through the Postman collection.
 > **The first run is slow.** The LlamaIndex tests download tokenizer data (tiktoken/NLTK) on first
 > use — expect a couple of minutes once, then ~3 seconds on every later run.
 
+### Run what CI runs
+
+Every pull request and every push to `main` runs `.github/workflows/ci.yml`: lint, migrations, and
+the full suite against Postgres+pgvector and LocalStack, **failing if any test is skipped**. To
+reproduce it locally:
+
+```bash
+cp .env.example .env                  # once; DATABASE_URL and S3_ENDPOINT_URL target the compose ports
+docker compose -f docker/docker-compose.yml up -d --wait postgres localstack
+make migrate
+uv run ruff check .
+uv run python -m pytest -p tests.fail_on_skip_plugin --cov=app --cov=ingestion --cov-report=term
+```
+
+Use `python -m pytest`, not the bare `pytest` script: the plugin lives in `tests/` and is only
+importable when the repo root is on `sys.path`. Without `-p tests.fail_on_skip_plugin` the provider
+suites skip when the stack is down, which is what plain `make test` does. Coverage is reported
+only; nothing fails on its value.
+
 ---
 
 ## Postman

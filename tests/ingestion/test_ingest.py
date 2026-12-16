@@ -8,8 +8,8 @@ from ingestion import ingest as ingest_module
 from ingestion.ingest import (
     EmptyDocumentError,
     UnrecognizedDocumentKeyError,
-    document_id_for,
     doc_type_for,
+    document_id_for,
     ingest_all,
     ingest_document,
     main,
