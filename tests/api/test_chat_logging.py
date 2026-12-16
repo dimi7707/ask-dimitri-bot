@@ -178,3 +178,212 @@ def test_request_id_is_reset_after_the_request(capture):
     client.post("/chat", json={"question": QUESTION})
 
     assert request_id_var.get() is None
+
+
+# --- the summary record (AC-1..AC-4, AC-7) ---------------------------------------------------
+
+SENTINEL_CHUNK = "CHUNK-SENTINEL-4d1f"
+SENTINEL_QUESTION = "QUESTION-SENTINEL-9b2e: ¿qué stack maneja Dimitri?"
+
+
+def _one_summary(capture) -> dict:
+    (summary,) = capture.summaries()
+    return summary
+
+
+def test_scope_guard_summary(capture):
+    client = build_client(in_scope=False, chunks=[chunk("Python", 0.9)])
+
+    client.post("/chat", json={"question": QUESTION})
+
+    summary = _one_summary(capture)
+    assert summary["answered_by"] == "scope_guard"
+    assert summary["in_scope"] is False
+    assert "classifier_ms" in summary
+    for absent in (
+        "best_score",
+        "chunks_retrieved",
+        "chunks_over_threshold",
+        "similarity_threshold",
+        "retrieval_ms",
+        "generation_ms",
+    ):
+        assert absent not in summary
+
+
+def test_threshold_guard_summary(capture):
+    client = build_client(chunks=[chunk("ruido", 0.31)], similarity_threshold=0.6)
+
+    client.post("/chat", json={"question": QUESTION})
+
+    summary = _one_summary(capture)
+    assert summary["answered_by"] == "threshold_guard"
+    assert summary["in_scope"] is True
+    assert summary["best_score"] == 0.31
+    assert summary["chunks_retrieved"] == 1
+    assert summary["chunks_over_threshold"] == 0
+    assert summary["similarity_threshold"] == 0.6
+    assert "retrieval_ms" in summary
+    assert "generation_ms" not in summary
+
+
+def test_generation_summary(capture):
+    client = build_client(
+        chunks=[chunk("relevante", 0.82), chunk("ruido", 0.31)], similarity_threshold=0.6
+    )
+
+    client.post("/chat", json={"question": QUESTION})
+
+    summary = _one_summary(capture)
+    assert summary["answered_by"] == "generation"
+    assert summary["best_score"] == 0.82
+    assert summary["chunks_retrieved"] == 2
+    assert summary["chunks_over_threshold"] == 1
+    assert {"classifier_ms", "retrieval_ms", "generation_ms"} <= set(summary)
+
+
+def test_summary_contains_the_required_fields_and_valid_json(capture):
+    client = build_client(chunks=[chunk("relevante", 0.82)])
+
+    client.post("/chat", json={"question": QUESTION})
+
+    summary = _one_summary(capture)
+    assert {
+        "request_id",
+        "language",
+        "in_scope",
+        "answered_by",
+        "latency_ms",
+        "best_score",
+        "chunks_retrieved",
+        "chunks_over_threshold",
+        "similarity_threshold",
+    } <= set(summary)
+    assert summary["language"] == "es"
+    assert summary["latency_ms"] >= summary["generation_ms"]
+
+
+@pytest.mark.parametrize(
+    "chunks, in_scope",
+    [([chunk("x", 0.9)], True), ([chunk("x", 0.1)], True), ([chunk("x", 0.9)], False)],
+    ids=["generation", "threshold_guard", "scope_guard"],
+)
+def test_each_completed_request_emits_exactly_one_summary(capture, chunks, in_scope):
+    client = build_client(chunks=chunks, in_scope=in_scope)
+
+    client.post("/chat", json={"question": QUESTION})
+
+    assert len(capture.summaries()) == 1
+
+
+def test_level_above_info_suppresses_the_summary(capture):
+    logging.getLogger("app").setLevel(logging.WARNING)
+    client = build_client(chunks=[chunk("x", 0.9)])
+
+    client.post("/chat", json={"question": QUESTION})
+
+    assert capture.summaries() == []
+
+
+def test_empty_retrieval_logs_best_score_zero(capture):
+    client = build_client(chunks=[])
+
+    client.post("/chat", json={"question": QUESTION})
+
+    summary = _one_summary(capture)
+    assert summary["answered_by"] == "threshold_guard"
+    assert summary["best_score"] == 0.0
+    assert summary["chunks_retrieved"] == 0
+    assert summary["chunks_over_threshold"] == 0
+
+
+def test_best_score_equal_to_threshold_is_generation(capture):
+    client = build_client(chunks=[chunk("justo", 0.6)], similarity_threshold=0.6)
+
+    client.post("/chat", json={"question": QUESTION})
+
+    summary = _one_summary(capture)
+    assert summary["answered_by"] == "generation"
+    assert summary["chunks_over_threshold"] == 1
+
+
+class _Boom(Exception):
+    pass
+
+
+class _RaisingEmbedder(FakeEmbeddingProvider):
+    def embed(self, text):
+        raise _Boom("embedding failed")
+
+
+class _RaisingGenerator(FakeGenerationProvider):
+    def __init__(self, fail_on: str):
+        super().__init__()
+        self._fail_on = fail_on
+
+    def generate(self, system_prompt, question, context):
+        from app.core.prompts import SYSTEM_PROMPT
+
+        is_answer_call = system_prompt == SYSTEM_PROMPT
+        if (self._fail_on == "generation") == is_answer_call:
+            raise _Boom("generation failed")
+        return super().generate(system_prompt, question, context)
+
+
+@pytest.mark.parametrize("stage", ["classifier", "retrieval", "generation"])
+def test_provider_failure_emits_no_summary(capture, stage):
+    kwargs = {"chunks": [chunk("x", 0.9)]}
+    if stage == "retrieval":
+        kwargs["embedder"] = _RaisingEmbedder()
+    else:
+        kwargs["generator"] = _RaisingGenerator(fail_on=stage)
+    client = build_client(**kwargs)
+    client = TestClient(client.app, raise_server_exceptions=False)
+
+    response = client.post("/chat", json={"question": QUESTION})
+
+    assert response.status_code == 500
+    assert capture.summaries() == []
+
+
+def test_summary_is_independent_of_include_debug_context(capture):
+    def run(flag: bool) -> dict:
+        capture.stream.seek(0)
+        capture.stream.truncate()
+        client = build_client(chunks=[chunk("relevante", 0.82)], include_debug_context=flag)
+        client.post("/chat", json={"question": QUESTION})
+        summary = _one_summary(capture)
+        return {k: v for k, v in summary.items() if not k.endswith("_ms") and k not in ("request_id", "timestamp")}
+
+    assert run(True) == run(False)
+
+
+def test_response_headers_and_body_match_the_pre_change_shape():
+    client = build_client(chunks=[chunk("relevante", 0.82)])
+
+    response = client.post("/chat", json={"question": QUESTION})
+
+    assert set(response.headers) == {"content-length", "content-type"}
+    assert set(response.json()) == {"answer"}
+
+
+# --- AC-5: no question or chunk text in any record -------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "chunks, in_scope",
+    [([chunk(SENTINEL_CHUNK, 0.9)], True), ([chunk(SENTINEL_CHUNK, 0.1)], True), ([chunk(SENTINEL_CHUNK, 0.9)], False)],
+    ids=["generation", "threshold_guard", "scope_guard"],
+)
+def test_no_log_contains_question_or_chunk_text(capture, caplog, chunks, in_scope):
+    # The classifier answers with the question itself, the worst case for the verdict warning.
+    client = build_client(chunks=chunks, in_scope=in_scope, scope_verdict=SENTINEL_QUESTION)
+    logging.getLogger("app").setLevel(logging.DEBUG)
+
+    with caplog.at_level(logging.DEBUG):
+        client.post("/chat", json={"question": SENTINEL_QUESTION})
+
+    everything = capture.stream.getvalue() + caplog.text
+    assert SENTINEL_QUESTION not in everything
+    assert SENTINEL_CHUNK not in everything
+    assert "QUESTION-SENTINEL" not in everything
