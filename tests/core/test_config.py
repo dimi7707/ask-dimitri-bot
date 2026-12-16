@@ -92,3 +92,11 @@ def test_settings_rejects_values_that_remove_the_bedrock_ceiling(monkeypatch, va
 
     with pytest.raises(ValidationError):
         Settings(_env_file=None)
+
+
+def test_log_level_defaults_to_info_and_reads_env(monkeypatch):
+    assert Settings(_env_file=None).log_level == "INFO"
+
+    monkeypatch.setenv("LOG_LEVEL", "debug")
+
+    assert Settings(_env_file=None).log_level == "debug"
