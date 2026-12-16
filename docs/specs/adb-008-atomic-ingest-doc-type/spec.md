@@ -9,7 +9,7 @@
 
 ## Problem
 
-Verified against `origin/main` (96326b1); symbols are cited by name because line numbers drift:
+Verified against `origin/main` (a6baef6; re-checked after 96326b1 — the intervening changes touch neither ingestion nor the vector store); symbols are cited by name because line numbers drift:
 
 - `ingest_document` (`ingestion/ingest.py`) persists a document in three separately committed
   steps: `upsert_document` → `delete_by_document_id` → `upsert_chunks`. If the last step fails, the
@@ -48,9 +48,10 @@ Verified against `origin/main` (96326b1); symbols are cited by name because line
 - **AC-1** (invariant) — IF any step of replacing a document fails (registering it, removing its
   previous chunks, or writing the new ones), THEN the system SHALL leave that document's previous
   registry row (filename, `doc_type`, version, ingestion time) and previous chunks exactly as they
-  were before the run.
+  were before the run (for overlapping runs, see AC-7).
 - **AC-2** (invariant) — WHEN an ingestion of a document completes successfully, the system SHALL
-  leave it with exactly the chunks of that run — no chunk from an earlier run, no duplicates.
+  leave it with exactly the chunks of that run — no chunk from an earlier run, no duplicates — and
+  its registry row (filename, `doc_type`, version, ingestion time) describing that run.
   Overlapping runs are governed by AC-7; a failed run changes nothing (AC-1, AC-3, AC-6, AC-8).
 - **AC-3** — IF computing any embedding for a document fails, THEN the system SHALL write nothing
   to the vector store for that document (registry row and chunks unchanged).

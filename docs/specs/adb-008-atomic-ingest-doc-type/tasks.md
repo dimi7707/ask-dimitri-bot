@@ -35,9 +35,11 @@ stack (`make up`).
   - `test_replace_document_failure_keeps_previous_registry_row_and_chunks` — AC-1 (second chunk has
     `chunk_text=None`, a `NOT NULL` violation raised at flush after the upsert, delete and first
     insert ran; assert filename, `doc_type`, version, `ingested_at` and chunks unchanged), plus a
-    case with the failure injected in the delete step
-  - `test_replace_document_refreshes_ingested_at_and_registers_a_new_document` — first-time
-    registration succeeds (`ingested_at` supplied explicitly) and a replace refreshes it
+    case with the failure injected in the delete step (a test that wraps `Session.exec` to raise
+    when the statement is the chunk `DELETE`), plus a **first-time** case: a new document whose
+    chunk write fails leaves no `documents` row
+  - `test_replace_document_refreshes_ingested_at_and_registers_a_new_document` — AC-2 (registry row
+    describes the latest run): first-time registration succeeds and a replace refreshes `ingested_at`
   - `test_replace_document_waits_for_a_held_lock_on_the_registry_row` — AC-7, the proof: a second
     session holds the row via `SELECT … FOR UPDATE`; `replace_document` must still be blocked after
     a short wait and complete only after the lock is released
@@ -55,7 +57,8 @@ stack (`make up`).
       `EmptyDocumentError` to `ingestion/ingest.py` — **AC-4, AC-5, AC-6**
 - [ ] 3.2 `ingest_document`: validate the key first, raise on empty chunks before embedding, then a
       single `vector_store.replace_document(...)` call with the semantic `doc_type`; delete the
-      three old calls — **AC-1, AC-3, AC-4, AC-6**
+      three old calls — **AC-1, AC-3, AC-4, AC-6**. Land this in one commit with 3.4: validating the
+      key first turns the existing `documents/cv.pdf` tests red until their keys are migrated
 - [ ] 3.3 Extract `_ingest_keys` (skip `UnsupportedDocumentTypeError` and
       `UnrecognizedDocumentKeyError` with a warning, propagate everything else) and use it from
       both `ingest_all` and `main`'s explicit-keys path — **AC-5, AC-8, AC-9**
@@ -85,7 +88,8 @@ stack (`make up`).
     over a failing embedder, `replace_document` raising, and a zero-chunk document (through
     `main([...])` with the same monkeypatching). The exception propagating out of `main` is the
     accepted proxy for the non-zero process exit status; the earlier document's chunks are still in
-    the fake. Also asserts the zero-chunk error names the key — AC-6
+    the fake, and keys after the failing one are never processed. Also asserts the zero-chunk error
+    names the key — AC-6
 
 ## 4. Remove the old write path
 
@@ -142,14 +146,14 @@ stack (`make up`).
 **This spec PR** (docs only): spec, plan, and tasks reviewed and merged.
 
 **The implementing PR**: every task above checked (except 5.3, done in the second brain after
-merge), every AC covered by a named test, suite green including the pgvector tests, lint clean.
+merge), every AC covered by a named test, suite green including the pgvector tests.
 
 ## AC coverage
 
 | AC | Task | Test that proves it |
 |---|---|---|
 | AC-1 | 2.2, 3.2 | `test_replace_document_failure_keeps_previous_registry_row_and_chunks` (database failure and delete-step failure cases); `test_failed_replace_leaves_the_previous_document_intact` |
-| AC-2 | 2.2, 4.1, 4.2 | `test_replace_document_twice_leaves_only_the_second_runs_chunks`; `test_replace_document_leaves_other_documents_untouched`; `test_reingesting_leaves_exactly_the_latest_chunks`; the single-deleter gate |
+| AC-2 | 2.2, 4.1, 4.2 | `test_replace_document_refreshes_ingested_at_and_registers_a_new_document`; `test_replace_document_twice_leaves_only_the_second_runs_chunks`; `test_replace_document_leaves_other_documents_untouched`; `test_reingesting_leaves_exactly_the_latest_chunks`; the single-deleter gate |
 | AC-3 | 3.2 | `test_embedding_failure_writes_nothing` |
 | AC-4 | 3.1, 3.2 | `test_doc_type_is_taken_from_the_type_folder` |
 | AC-5 | 3.1, 3.3 | `test_key_with_unknown_folder_is_skipped_with_a_warning`; `test_malformed_keys_are_skipped`; `test_ingest_all_continues_after_an_unrecognized_key`; `test_main_skips_unrecognized_explicit_keys_and_exits_zero` |

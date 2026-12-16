@@ -2,7 +2,7 @@
 
 ## Context
 
-Today (`origin/main` 96326b1; symbols are cited by name because line numbers drift):
+Today (`origin/main` a6baef6, re-checked after 96326b1; symbols are cited by name because line numbers drift):
 
 - `ingest_document` (`ingestion/ingest.py`) loads and chunks, embeds every chunk (no DB
   touched yet — correct, keep), then calls three provider methods, each opening its own session and
@@ -35,9 +35,8 @@ ingestion and every fake for no second use case.
 
 Inside the transaction the first statement is a PostgreSQL
 `INSERT … ON CONFLICT (id) DO UPDATE SET filename, doc_type, version, ingested_at`. The statement is
-Core, so the model's Python-side `default_factory` does not apply: the INSERT supplies `id` and
-`ingested_at` (UTC now) explicitly — `ingested_at` is `NOT NULL` with no server default — and the
-conflict branch **refreshes** `ingested_at`, so the registry always describes the run whose chunks
+Core; the INSERT supplies `id` and `ingested_at` (UTC now) explicitly (the model's column defaults
+would also apply, but the conflict branch needs the value to refresh it), and the conflict branch **refreshes** `ingested_at`, so the registry always describes the run whose chunks
 are stored (today a re-ingest leaves it unchanged; this is a deliberate, small change). That takes the row lock on
 `documents.id` and holds it until commit, so a concurrent `replace_document` for the same id
 blocks at its own first statement, then (READ COMMITTED: each statement sees the latest committed
@@ -116,10 +115,12 @@ port imports nothing from ingestion. No schema change, no migration (`doc_type` 
   `ingestion/` that references `DocumentChunk` or the string `document_chunks`, any call named
   `delete` (bare, aliased import, `sqlalchemy.delete`, `.delete(...)`, `query(...).delete()`,
   `__table__.delete()`, `session.delete(...)`) or any string constant matching `DELETE` / `TRUNCATE`
-  (a whole string constant, docstrings excluded, whose stripped text matches `^(DELETE\s+FROM|TRUNCATE)\b`,
-  case-insensitive; f-string literal pieces are checked individually) counts as a deletion. A module
-  "references" the model if it has a `Name` or an `Attribute` ending in `DocumentChunk` (so
-  `models.DocumentChunk` counts), or a string constant containing `document_chunks`. Exactly one is allowed and it
+  (a string constant, docstrings excluded, that contains `\b(DELETE|TRUNCATE)\b` anywhere — so a
+  `WITH … DELETE FROM document_chunks` passes no better — case-insensitive; f-string literal pieces
+  are checked individually) counts as a deletion. A module "references" the model if it imports
+  `DocumentChunk` from `app.models.documents` (so the unrelated `DocumentChunk` dataclass in
+  `document_processing` is out of scope) and uses a `Name` or an `Attribute` ending in
+  `DocumentChunk`, or if it has a string constant containing `document_chunks`. Exactly one is allowed and it
   must sit lexically inside `PgVectorStoreProvider.replace_document`; anything else fails. Migrations
   and tests are excluded. **Not caught:** a deletion in a module that never names the model or the
   table (dynamic `getattr`/`metadata.tables[...]` access, a database-level cascade or trigger), and
@@ -153,5 +154,6 @@ convention.
 
 None — the repo keeps no ADRs. The one architectural rule this establishes ("the vector store is
 written through a single all-or-nothing operation, and only that operation deletes chunks") is
-recorded here and enforced by the single-deleter gate (its limits are stated above). The capability-level contract change is made
+recorded here; the single-deleter gate enforces the deletion half only (its limits are stated
+above), the all-or-nothing half is proven by the AC-1 tests. The capability-level contract change is made
 in `openspec/specs/document-ingestion/spec.md` as listed above.
