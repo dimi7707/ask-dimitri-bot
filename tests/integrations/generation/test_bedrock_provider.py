@@ -1,3 +1,4 @@
+import logging
 from types import SimpleNamespace
 
 import pytest
@@ -5,7 +6,7 @@ from botocore.exceptions import ClientError, EndpointConnectionError, NoCredenti
 
 from app.integrations.errors import ProviderThrottledError, ProviderUnavailableError
 from app.integrations.generation import bedrock_provider
-from app.integrations.generation.bedrock_provider import BedrockGenerationProvider
+from app.integrations.generation.bedrock_provider import BedrockGenerationProvider, EmptyGenerationError
 
 SYSTEM_PROMPT = "Eres el asistente profesional de Dimitri."
 
@@ -28,7 +29,8 @@ class FakeBedrockClient:
 
 
 class FakeChatModel:
-    def __init__(self, answer: str = "Dimitri trabaja con Python y AWS."):
+    def __init__(self, answer: object = "Dimitri trabaja con Python y AWS."):
+        # Typed `object` on purpose: `message.content` is a `str` for Nova but may be a list of blocks.
         self._answer = answer
         self.last_messages = None
         # Mirrors `ChatBedrock`, which assigns both: `client` for `bedrock-runtime` and
@@ -63,6 +65,114 @@ def test_generate_returns_the_chat_model_answer():
     )
 
     assert answer == "Dimitri trabaja con Python y AWS."
+
+
+def _provider_returning(content: object) -> BedrockGenerationProvider:
+    return BedrockGenerationProvider(
+        model_id="amazon.nova-micro-v1:0",
+        region="us-east-1",
+        chat_model=FakeChatModel(answer=content),
+        **CALL_CEILING,
+    )
+
+
+def _generate(provider: BedrockGenerationProvider) -> str:
+    return provider.generate(system_prompt=SYSTEM_PROMPT, question="¿Qué stack usa?", context=[])
+
+
+def test_generate_concatenates_text_blocks_in_order_with_no_separator():
+    provider = _provider_returning(
+        [{"type": "text", "text": "Dimitri trabaja "}, {"type": "text", "text": "con Python."}]
+    )
+
+    assert _generate(provider) == "Dimitri trabaja con Python."
+
+
+def test_generate_returns_a_non_blank_str_verbatim_without_stripping():
+    assert _generate(_provider_returning("  Hola, Dimitri.\n")) == "  Hola, Dimitri.\n"
+
+
+def test_generate_returns_a_zero_width_space_because_strip_does_not_remove_it():
+    assert _generate(_provider_returning("\u200b")) == "\u200b"
+
+
+def test_generate_accepts_bare_str_elements_in_a_list():
+    assert _generate(_provider_returning(["Hola, ", {"type": "text", "text": "mundo"}])) == "Hola, mundo"
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        [{"type": "thinking", "thinking": "hmm"}, {"type": "text", "text": "Hola"}, {"type": "image"}],
+        [{"type": "text"}, {"type": "text", "text": 5}, {"type": "text", "text": "Hola"}],
+        [None, 7, ["nested"], "Hola"],
+    ],
+    ids=["non-text-blocks", "malformed-text-blocks", "non-dict-non-str-elements"],
+)
+def test_generate_ignores_elements_that_are_not_text_without_raising_or_logging(content, caplog):
+    with caplog.at_level(logging.DEBUG):
+        result = _generate(_provider_returning(content))
+
+    assert result == "Hola"
+    assert caplog.records == []
+
+
+NO_TEXT_CONTENT = [
+    "",
+    "  \n",
+    [],
+    [{"type": "image"}],
+    [{"type": "text"}],
+    [{"type": "text", "text": 5}],
+    [{"type": "text", "text": "  "}],
+    None,
+    {},
+    7,
+]
+
+
+@pytest.mark.parametrize("content", NO_TEXT_CONTENT, ids=repr)
+def test_generate_raises_when_the_response_has_no_text(content):
+    with pytest.raises(EmptyGenerationError):
+        _generate(_provider_returning(content))
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        [{"type": "image", "x": "SENTINEL"}],
+        [{"type": "text", "text": 5, "x": "SENTINEL"}],
+        [{"type": "SENTINEL"}],
+    ],
+    ids=["extra-key", "non-str-text", "type-value"],
+)
+def test_the_no_text_error_does_not_echo_anything_the_model_produced(content):
+    with pytest.raises(EmptyGenerationError) as raised:
+        _generate(_provider_returning(content))
+
+    assert "SENTINEL" not in str(raised.value)
+
+
+def test_the_no_text_error_names_the_content_type_and_a_lists_length():
+    with pytest.raises(EmptyGenerationError, match=r"content: list, 2 items"):
+        _generate(_provider_returning([{"type": "image"}, {"type": "image"}]))
+    with pytest.raises(EmptyGenerationError, match=r"content: NoneType"):
+        _generate(_provider_returning(None))
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "Hola",
+        ["Hola", {"type": "text", "text": " mundo"}],
+        [{"type": "thinking"}, {"type": "text", "text": "Hola"}],
+    ],
+)
+def test_generate_always_returns_a_non_blank_str(content):
+    result = _generate(_provider_returning(content))
+
+    assert isinstance(result, str)
+    assert result.strip()
 
 
 def test_generate_sends_the_system_prompt_and_the_question():

@@ -1,6 +1,10 @@
 import logging
+from types import SimpleNamespace
+
+import pytest
 
 from app.core.prompts import SCOPE_CLASSIFIER_PROMPT, SYSTEM_PROMPT
+from app.integrations.generation.bedrock_provider import BedrockGenerationProvider, EmptyGenerationError
 from app.integrations.vector_store.base import RetrievedChunk
 from app.services.generation import classify_scope, generate_answer
 
@@ -123,3 +127,69 @@ def test_classify_scope_log_never_contains_the_question_text(caplog):
         classify_scope(QUESTION, provider=provider)
 
     assert QUESTION not in caplog.text
+
+
+class _ChatModelReturning:
+    def __init__(self, content: object):
+        self._content = content
+
+    def invoke(self, messages):
+        return SimpleNamespace(content=self._content)
+
+
+def _real_provider_returning(content: object) -> BedrockGenerationProvider:
+    """The real Bedrock provider over a fake chat model, so the content-shape handling is in the path."""
+    return BedrockGenerationProvider(
+        model_id="anthropic.claude-test",
+        region="us-east-1",
+        connect_timeout=1,
+        read_timeout=2,
+        max_attempts=3,
+        chat_model=_ChatModelReturning(content),
+    )
+
+
+def _blocks(text: str) -> list[dict]:
+    return [{"type": "thinking", "thinking": "..."}, {"type": "text", "text": text}]
+
+
+def test_generate_answer_returns_the_same_answer_for_list_content_as_for_str_content():
+    answer = "Trabaja con Python, FastAPI y AWS."
+
+    from_str = generate_answer(QUESTION, [_chunk("x")], provider=_real_provider_returning(answer))
+    from_blocks = generate_answer(QUESTION, [_chunk("x")], provider=_real_provider_returning(_blocks(answer)))
+
+    assert from_blocks == from_str == answer
+
+
+@pytest.mark.parametrize(
+    ("verdict", "expected"),
+    [("OUT_OF_SCOPE", False), ("IN_SCOPE", True), ("  out_of_scope\n", False)],
+)
+def test_classify_scope_gives_the_same_verdict_for_list_content_as_for_str_content(verdict, expected):
+    from_str = classify_scope(QUESTION, provider=_real_provider_returning(verdict))
+    from_blocks = classify_scope(QUESTION, provider=_real_provider_returning(_blocks(verdict)))
+
+    assert from_blocks is from_str is expected
+
+
+def test_classify_scope_fails_on_a_response_with_no_text_instead_of_falling_back_to_in_scope(caplog):
+    provider = _real_provider_returning([{"type": "thinking", "thinking": "..."}])
+
+    with caplog.at_level(logging.WARNING), pytest.raises(EmptyGenerationError):
+        classify_scope(QUESTION, provider=provider)
+
+    assert "unrecognized verdict" not in caplog.text
+
+
+def test_generate_answer_fails_on_a_response_with_no_text():
+    with pytest.raises(EmptyGenerationError):
+        generate_answer(QUESTION, [_chunk("x")], provider=_real_provider_returning(""))
+
+
+def test_classify_scope_keeps_the_in_scope_fallback_and_warning_for_a_non_blank_unrecognized_verdict(caplog):
+    with caplog.at_level(logging.WARNING):
+        result = classify_scope(QUESTION, provider=_real_provider_returning(_blocks("MAYBE")))
+
+    assert result is True
+    assert "MAYBE" in caplog.text
