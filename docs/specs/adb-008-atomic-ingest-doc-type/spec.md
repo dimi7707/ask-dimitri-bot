@@ -39,6 +39,9 @@ Verified against `main` (ec66102):
 - Migrating rows in an already-populated database, or any schema change (none exists in AWS yet;
   the `doc_type` column is already a free `String`).
 - An HNSW index.
+- Orphan cleanup: moving a file between type folders yields a new document (the id derives from
+  the full key) and leaves the old one's chunks in retrieval. Documented in the README; deleting
+  by key is a separate ticket.
 
 ## Acceptance criteria
 
@@ -49,12 +52,23 @@ Verified against `main` (ec66102):
   the chunks of the latest run — no chunk from an earlier run, no duplicates.
 - **AC-3** — IF computing any embedding for a document fails, THEN the system SHALL write nothing
   to the vector store for that document (registry row and chunks unchanged).
-- **AC-4** — WHEN a document is ingested from a key of the form `documents/<doc_type>/<file>` with
-  `<doc_type>` in the closed set {`cv`, `perfil_tecnico`, `intereses`}, the system SHALL store that
-  document with `doc_type` equal to `<doc_type>`.
-- **AC-5** — IF a key does not match `documents/<doc_type>/<file>` with a recognized `<doc_type>`,
-  THEN the system SHALL log a warning naming the key, ingest nothing for it (no download, no
-  embedding, no write), and continue with the remaining keys of the batch.
+- **AC-4** — WHEN a document is ingested from a key of exactly the form `documents/<doc_type>/<file>`
+  (three `/`-separated segments, lowercase `<doc_type>`) with `<doc_type>` in the closed set {`cv`,
+  `perfil_tecnico`, `intereses`}, the system SHALL store that document with `doc_type` equal to
+  `<doc_type>`.
+- **AC-5** — IF a key is not of that exact form or its `<doc_type>` is not in the closed set (e.g.
+  `documents/cv.pdf`, `documents/CV/x.pdf`, `documents/cv/old/x.pdf`, `documents/otros/x.pdf`), THEN
+  the system SHALL log a warning naming the key, ingest nothing for it (no download, no embedding,
+  no write), and continue with the remaining keys. This applies to keys found under a prefix and to
+  keys given explicitly on the command line, and a run that only skipped keys still exits with
+  status 0.
+- **AC-6** — IF a document yields zero chunks, THEN the system SHALL fail that document with an
+  error naming the key and write nothing, leaving any previous registry row and chunks intact.
+- **AC-7** (invariant) — WHILE two ingestions of the same document run concurrently, the system
+  SHALL leave the document with exactly the chunks of one of the two runs (never a mix, never both).
+- **AC-8** — IF a document fails for a reason other than AC-5 (embedding, database, zero chunks),
+  THEN the system SHALL stop the run with a non-zero exit status, and documents ingested earlier in
+  the same run SHALL remain complete.
 
 > The ticket also asks for "a single place that deletes previous chunks". That is an internal
 > structure, not observable behavior (fails the observable-behavior test); it is realized in
@@ -63,27 +77,19 @@ Verified against `main` (ec66102):
 
 ## Open questions
 
-1. **Zero-chunk documents.** *(open)* If a document yields 0 chunks (empty/unreadable PDF), an
-   atomic replace would wipe the previous version and leave the document registered with nothing —
-   the exact "disappears without notice" state this ticket exists to prevent. Options: treat 0
-   chunks as a failure that leaves the previous version intact; or accept it as a legitimate empty
-   replace.
-2. **Explicit keys on the command line.** *(open)* `make ingest ARGS="documents/cv.pdf …"` today
-   calls `ingest_document` per key with no skip logic, so one bad key aborts the whole run, while
-   the prefix mode skips unsupported ones. AC-5 says "continue with the remaining keys". Does that
-   apply to explicit keys too, and what exit status results when something was skipped?
-3. **Failure of one document in a batch.** *(open)* AC-1 guarantees data safety, but what happens
-   to the *rest* of the batch when one document fails on a database or embedding error (not an
-   unrecognized key)? Today it aborts the whole run.
-4. **Key shape.** *(open)* Is the `documents/` prefix mandatory, or any key whose parent folder is a
-   recognized type? What about deeper nesting (`documents/cv/old/x.pdf`) and folder case
-   (`documents/CV/x.pdf`)? Existing README examples use `documents/cv.pdf` (no type folder), which
-   AC-5 now skips.
-5. **Moving a file between type folders.** *(open)* The document id derives from the full key, so
-   moving `documents/cv/a.pdf` to `documents/intereses/a.pdf` creates a second document and leaves
-   the first one's chunks in retrieval. Is orphan cleanup in scope or deferred?
-6. **Concurrent runs on the same document.** *(open)* Two ingestions of the same key at once could
-   interleave and break AC-2. Is serializing them required, or is a single operator assumed?
+1. **Zero-chunk documents.** **Closed.** Treated as a failure that leaves the previous version
+   intact (AC-6): an empty replace would recreate the "document vanishes unnoticed" state this
+   ticket exists to prevent.
+2. **Explicit keys on the command line.** **Closed.** Same skip-and-continue behavior as prefix mode,
+   exit status 0 (AC-5). Rationale: one consistent rule; a warning in the log is the signal.
+3. **Failure of one document in a batch.** **Closed.** A non-key failure aborts the run loudly
+   (AC-8). Data is safe by AC-1, and earlier documents are already complete.
+4. **Key shape.** **Closed.** Strict `documents/<doc_type>/<file>`, lowercase, no deeper nesting
+   (AC-4/AC-5). README examples using `documents/cv.pdf` are updated.
+5. **Moving a file between type folders.** **Closed.** Out of scope; documented as a known
+   limitation (Non-goals). A deletion-by-key ticket can follow.
+6. **Concurrent runs on the same document.** **Closed.** Serialized per document in the database
+   (AC-7), so AC-2 holds without assuming a single operator.
 
 ## Constraints from the repo's own rules
 
