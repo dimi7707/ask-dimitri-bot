@@ -31,5 +31,7 @@ def classify_scope(question: str, *, provider: GenerationProvider) -> bool:
     verdict = provider.generate(system_prompt=SCOPE_CLASSIFIER_PROMPT, question=question, context=[])
     normalized_verdict = verdict.strip().upper()
     if normalized_verdict not in (OUT_OF_SCOPE_LABEL, IN_SCOPE_LABEL):
-        logger.warning("classify_scope received an unrecognized verdict: %r", verdict)
+        # Length only: the verdict is unbounded model output and can echo the question back, and a log
+        # line must never carry the question (adb-005 AC-5; amends adb-003's raw-verdict logging).
+        logger.warning("classify_scope received an unrecognized verdict (%d characters)", len(verdict))
     return normalized_verdict != OUT_OF_SCOPE_LABEL

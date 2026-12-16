@@ -93,13 +93,26 @@ def test_classify_scope_falls_back_to_in_scope_on_an_unexpected_classifier_answe
     assert classify_scope(QUESTION, provider=provider) is True
 
 
-def test_classify_scope_logs_the_raw_verdict_when_unrecognized(caplog):
+def test_classify_scope_logs_that_the_verdict_was_unrecognized_and_its_length(caplog):
     provider = FakeGenerationProvider(answer="no estoy seguro")
 
     with caplog.at_level(logging.WARNING):
         classify_scope(QUESTION, provider=provider)
 
-    assert "no estoy seguro" in caplog.text
+    assert "unrecognized verdict" in caplog.text
+    assert "(15 characters)" in caplog.text
+
+
+def test_unrecognized_verdict_logs_only_its_length(caplog):
+    """The model can echo the question as its verdict; the log must carry neither the echo nor a prefix."""
+    provider = FakeGenerationProvider(answer=QUESTION)
+
+    with caplog.at_level(logging.WARNING):
+        classify_scope(QUESTION, provider=provider)
+
+    assert QUESTION not in caplog.text
+    assert QUESTION[:10] not in caplog.text
+    assert f"({len(QUESTION)} characters)" in caplog.text
 
 
 def test_classify_scope_does_not_log_an_explicit_in_scope_verdict(caplog):
