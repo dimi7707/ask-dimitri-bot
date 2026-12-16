@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Proposed |
+| **Status** | Implemented |
 | **Ticket** | [ticket.md](./ticket.md) (adb-008) |
 | **Type** | bug (data loss on failure) / feature |
 | **Related** | adb-001 (ingestion pipeline), AWS-8 (production ingestion — blocked by this) |
