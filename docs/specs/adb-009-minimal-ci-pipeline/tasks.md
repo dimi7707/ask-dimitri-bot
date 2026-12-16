@@ -1,7 +1,7 @@
 # adb-009-minimal-ci-pipeline — tasks
 
 Ordered so the suite stays green at every step. The workflow lands last, after lint passes locally,
-so its first run is expected to be green. Each task is one commit in the implementing PR.
+so its first run is expected to be green. Each task that changes files is one commit in the implementing PR; verification tasks (1.x, 3.4, 6.x) produce no commit.
 
 ## 1. Baseline
 
@@ -17,7 +17,9 @@ so its first run is expected to be green. Each task is one commit in the impleme
 - [ ] 2.2 Write `tests/ci/__init__.py` and `tests/ci/test_fail_on_skip.py` (pytester, enabled with
       `pytest_plugins = ["pytester"]` in the module; each case loads the real
       `tests.fail_on_skip_plugin`): a run with a skip exits non-zero; a run of only passing tests
-      exits 0; without the plugin a skip exits 0. Add `tests/fail_on_skip_plugin.py` in the same
+      exits 0; without the plugin a skip exits 0; and a subprocess run of
+      `python -m pytest -p tests.fail_on_skip_plugin --collect-only` on a trivial file exits 0
+      (proves the real command loads the plugin). Add `tests/fail_on_skip_plugin.py` in the same
       commit. Before committing, confirm locally that the test goes red when the hook body is
       removed — **AC-3**, `tests/fail_on_skip_plugin.py`, `tests/ci/`
 
@@ -28,7 +30,7 @@ so its first run is expected to be green. Each task is one commit in the impleme
       `uv run ruff check .` and list what remains — **AC-7**, `pyproject.toml`
 - [ ] 3.2 Run `uv run ruff check --fix .` as **its own commit**, mechanical changes only. Review the
       diff: no behavior edits. Re-run the full suite; the passed count must equal task 1.1 plus the
-      new hook tests — **AC-7**, existing `.py` files
+      tests added under `tests/ci/` so far — **AC-7**, existing `.py` files
 - [ ] 3.3 Resolve any remaining non-fixable finding (expected: `UP047` at
       `app/integrations/_registry.py:6`) with a narrow, commented ignore (never a
       blanket rule ignore); `uv run ruff check .` exits 0 — **AC-4, AC-7**, `pyproject.toml`
@@ -44,28 +46,28 @@ so its first run is expected to be green. Each task is one commit in the impleme
       `timeout-minutes: 15`, concurrency per ref cancelling only on `pull_request`, Postgres and
       LocalStack `services:` (compose images, ports 55432/45660, health checks), job env from
       `.env.example` plus dummy AWS credentials, steps `uv sync --locked` → `ruff check` →
-      `alembic upgrade head` → `pytest --cov=app --cov=ingestion --cov-report=term` with
+      `alembic upgrade head` → `python -m pytest --cov=app --cov=ingestion --cov-report=term` with
       the pytest step passing `-p tests.fail_on_skip_plugin` — **AC-1, 2, 3, 4, 6, 9**,
       `.github/workflows/ci.yml`
 - [ ] 4.3 Add the `actions/cache@v4` step for the directory from 4.1, keyed on `uv.lock`
       (optimisation; not tied to an AC), `.github/workflows/ci.yml`
 - [ ] 4.4 Write `tests/ci/test_workflow.py`: parse `.github/workflows/ci.yml` and assert the pytest
-      step contains `-p tests.fail_on_skip_plugin`, the job has `timeout-minutes: 15`, and both
+      step runs `python -m pytest` with `-p tests.fail_on_skip_plugin`, no step sets `continue-on-error` or ends in `|| true`, the job has `timeout-minutes: 15`, and both
       services are declared — **AC-3, AC-9**, `tests/ci/test_workflow.py`
 
 ## 5. Docs
 
 - [ ] 5.1 Add a "Run what CI runs" section to `README.md`: `cp .env.example .env`,
-      `docker compose -f docker/docker-compose.yml up -d postgres localstack`, `make migrate`,
+      `docker compose -f docker/docker-compose.yml up -d --wait postgres localstack`, `make migrate`,
       `uv run ruff check .`, and
-      `uv run pytest -p tests.fail_on_skip_plugin --cov=app --cov=ingestion --cov-report=term`; note
+      `uv run python -m pytest -p tests.fail_on_skip_plugin --cov=app --cov=ingestion --cov-report=term`; note
       that without the `-p` flag the provider suites skip when the stack is down — **AC-8**,
       `README.md`
 
 ## 6. Verify in CI (evidence goes in the implementing PR description)
 
 - [ ] 6.1 Open the implementing PR; the workflow is green; the log shows 0 skipped, the passed
-      count from 1.1 plus the new hook tests, and a coverage percentage — **AC-1, 2, 3, 6**
+      count from 1.1 plus all tests added under `tests/ci/`, and a coverage percentage — **AC-1, 2, 3, 6**
 - [ ] 6.2 On a throwaway branch/draft PR (not merged): add a stray `import ruff_unused` unused import
       → job red at the lint step — **AC-4**
 - [ ] 6.3 On a throwaway draft PR: add `import boto3` to a module under `app/` outside a provider

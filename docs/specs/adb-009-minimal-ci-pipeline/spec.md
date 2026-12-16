@@ -42,7 +42,7 @@ real-dependency tests never having run.
 
 ## Acceptance criteria
 
-- **AC-1** — WHEN a pull request is opened or updated, or a commit is pushed to `main`, the system
+- **AC-1** — WHEN a mergeable pull request is opened or updated, or a commit is pushed to `main`, the system
   SHALL run one CI workflow consisting of dependency install, lint, database migration, and the
   test suite, and report a single pass/fail status on the latest commit (a run superseded by a
   newer push to the same PR is cancelled and reports no result for the older commit).
@@ -54,11 +54,11 @@ real-dependency tests never having run.
   workflow SHALL fail.
 - **AC-4** — IF `ruff check` reports any violation, THEN the workflow SHALL fail.
 - **AC-5 (invariant)** — IF a change makes any module under `app/` or `ingestion/` other than a
-  provider module (`*_provider.py` directly under `app/integrations/<kind>/`) import `boto3`,
+  provider module (a `*_provider.py` file whose grandparent directory is named `integrations`) import `boto3`,
   `botocore`, `langchain*` or `llama_index*`, THEN the workflow SHALL fail.
 - **AC-6** — WHEN the test suite finishes, the workflow SHALL print the total test coverage
   percentage to the job log, and SHALL NOT fail because of its value.
-- **AC-7** — The repository SHALL configure ruff so that `ruff check` passes on `main` as merged.
+- **AC-7** — The repository SHALL configure ruff so that `ruff check` passes on the commit that merges this change.
 - **AC-8** — The README SHALL document the local commands that reproduce what CI runs (lint,
   migrate, full test suite against the local stack).
 - **AC-9** — IF the workflow has not finished within **15 minutes**, THEN the

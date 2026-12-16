@@ -7,7 +7,7 @@
 - The architecture rule already exists as a test:
   `tests/architecture/test_integration_boundaries.py` parses every file under `app/` and
   `ingestion/` and fails on `boto3`, `botocore`, `langchain*`, `llama_index*` imports outside
-  `app/integrations/*/*_provider.py`. It only protects anyone if pytest runs.
+  `app/integrations/*/*_provider.py` (precisely: a `*_provider.py` whose grandparent directory is named `integrations`). It only protects anyone if pytest runs.
 - The skip conditions are import-time probes, not markers a runner can toggle:
   - `tests/integrations/vector_store/test_pgvector_provider.py:26` — `skipif` unless `SELECT 1`
     succeeds against `TEST_DATABASE_URL`
@@ -32,7 +32,7 @@
 
 `.github/workflows/ci.yml`, single job `ci` on `ubuntu-latest`: checkout → `astral-sh/setup-uv@v5`
 (cache on, Python 3.12) → `uv sync --locked` → `uv run ruff check .` → `uv run alembic upgrade head`
-→ `uv run pytest --cov=app --cov=ingestion --cov-report=term`. Lint runs before the services are
+→ `uv run python -m pytest -p tests.fail_on_skip_plugin --cov=app --cov=ingestion --cov-report=term`. Lint runs before the services are
 used so a style failure is reported fast. Triggers: `pull_request` and `push` on `main`, no path
 filters (Q6). `timeout-minutes: 15` (AC-9). `concurrency` group per workflow+ref with
 `cancel-in-progress` only when the event is `pull_request`, so a push to `main` never cancels the
@@ -62,6 +62,14 @@ environment variable to forget or rename. A hook rather than a shell `grep` of t
 the structured count, not text that a pytest upgrade can reword. Because the plugin is a real
 importable module, its test loads that same module into the pytester run (it never copies the hook),
 so deleting or breaking the hook fails the test.
+
+**Importability.** The project is not installed and has no pytest config, and the bare `pytest`
+console script does not put the working directory on `sys.path`, so `pytest -p tests.fail_on_skip_plugin`
+fails at startup with "No module named 'tests'". CI and the README therefore invoke
+`python -m pytest -p tests.fail_on_skip_plugin ...` (which puts the working directory first on
+`sys.path`). `tests/ci/test_fail_on_skip.py` also spawns that exact command line in a subprocess
+(`sys.executable -m pytest -p tests.fail_on_skip_plugin --collect-only` on a trivial test file) and
+asserts exit code 0, so an unloadable plugin fails the suite and not just a manual run.
 *Rejected:* `-W error`/`--strict-markers` — neither affects `skipif`; parsing `-rs` output — brittle;
 `pytest --runxfail` — unrelated.
 
@@ -77,7 +85,8 @@ dependencies and the ruff config → mechanical `ruff check --fix` in its own co
 
 ### Coverage reported, never gated
 
-`pytest-cov` (and `pyyaml`, for the workflow test) added to the `dev` group; the percentage comes from the workflow's pytest flags, not
+`pytest-cov` (and `pyyaml`, for the workflow test) added to the `dev` group; the percentage comes
+from the workflow's pytest flags, not
 from `addopts`, so local runs do not change. No `--cov-fail-under` (AC-6, Q10).
 
 ### Caching
@@ -95,7 +104,7 @@ hook; dependency direction is untouched.
 | Layer | File | Change |
 |---|---|---|
 | CI | `.github/workflows/ci.yml` | New workflow (AC-1, 2, 3, 4, 6, 9) |
-| Tooling | `pyproject.toml`, `uv.lock` | `ruff`, `pytest-cov` in `dev`; `[tool.ruff]` config (AC-4, 6, 7) |
+| Tooling | `pyproject.toml`, `uv.lock` | `ruff`, `pytest-cov`, `pyyaml` in `dev`; `[tool.ruff]` config (AC-4, 6, 7) |
 | Test infra | `tests/fail_on_skip_plugin.py` | Opt-in fail-on-skip hook (AC-3) |
 | Test infra | `tests/ci/__init__.py`, `tests/ci/test_fail_on_skip.py` | Proves the hook via pytester; enables it with `pytest_plugins = ["pytester"]` in that module (AC-3) |
 | Test infra | `tests/ci/test_workflow.py` | Parses `ci.yml` and asserts the pytest step passes `-p tests.fail_on_skip_plugin` (AC-3) |
@@ -110,8 +119,8 @@ rule-driven rewrites (import order, typing modernization), reviewed as such.
 
 | AC | Invariant | Chokepoint | Proof |
 |---|---|---|---|
-| AC-3 | A CI run with any skipped test fails | `pytest_sessionfinish` hook in `tests/fail_on_skip_plugin.py`, loaded by the workflow's `-p tests.fail_on_skip_plugin` | `tests/ci/test_fail_on_skip.py` (pytester loading the real module: a run with a skip exits non-zero; a run of only passing tests exits 0; without the plugin a skip exits 0). `tests/ci/test_workflow.py` asserts the workflow's pytest step carries the `-p` flag, so the wiring cannot be dropped silently. End-to-end: a throwaway PR with the **LocalStack** service removed (Postgres kept, so migration still succeeds) goes red at the pytest step with the skip message. |
-| AC-5 | No raw SDK/framework import in `app/` or `ingestion/` outside `*_provider.py` modules directly under `app/integrations/<kind>/` | `test_no_module_outside_provider_files_imports_a_raw_sdk_or_framework` in `tests/architecture/test_integration_boundaries.py` (existing, unchanged) | That test itself; CI's contribution is that pytest always runs. End-to-end: a throwaway PR adding `import boto3` to a non-provider module under `app/` shows a red job. |
+| AC-3 | A CI run with any skipped test fails | `pytest_sessionfinish` hook in `tests/fail_on_skip_plugin.py`, loaded by the workflow's `-p tests.fail_on_skip_plugin` | `tests/ci/test_fail_on_skip.py` (a subprocess run of the real command line loads the plugin; pytester loading the real module: a run with a skip exits non-zero; a run of only passing tests exits 0; without the plugin a skip exits 0). `tests/ci/test_workflow.py` asserts the workflow's pytest step runs `python -m pytest` with the `-p tests.fail_on_skip_plugin` flag and that no step has `continue-on-error` or a `|| true` suffix, so the wiring cannot be dropped or neutralised silently. End-to-end: a throwaway PR with the **LocalStack** service removed (Postgres kept, so migration still succeeds) goes red at the pytest step with the skip message. |
+| AC-5 | No raw SDK/framework import in `app/` or `ingestion/` outside `*_provider.py` modules whose grandparent directory is named `integrations` | `test_no_module_outside_provider_files_imports_a_raw_sdk_or_framework` in `tests/architecture/test_integration_boundaries.py` (existing, unchanged) | That test itself; CI's contribution is that pytest always runs. End-to-end: a throwaway PR adding `import boto3` to a non-provider module under `app/` shows a red job. |
 
 The workflow is deliberately *not* a second enforcement point for AC-5: it only guarantees the
 existing test runs.
@@ -127,11 +136,17 @@ existing test runs.
   skip).
 - **Architecture test (existing).** Unchanged; rejects forbidden imports in `app/` and
   `ingestion/` only. Still passes: forbidden imports in `tests/`, `alembic/`, or new top-level
-  packages not in `SCANNED_ROOTS`.
+  packages not in `SCANNED_ROOTS`; dynamic imports (`importlib.import_module("boto3")`,
+  `__import__`), since the check reads import statements only.
 - **Coverage.** Not a gate.
 
 ## Risks / trade-offs
 
+- **The provider skip probes are import-time with a 1 s timeout** (`test_s3_provider.py`). A
+  LocalStack that is up but slow to answer yields a skip, which fail-on-skip turns into a red job:
+  safe (fails closed) but possibly flaky. Mitigation: the services declare health checks, and the
+  job does not start steps until they are healthy; if flakiness appears, add an explicit readiness
+  step before pytest.
 - **Autofix conflicts** with the eight open `adb-*` branches (Q1). Mitigation: keep the autofix
   commit mechanical and small; land it early; branch owners rebase.
 - **Unpinned LocalStack `:3`** may change behavior between runs (Q7, matches compose by design). If
