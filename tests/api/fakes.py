@@ -39,8 +39,15 @@ class FakeVectorStore:
 class FakeGenerationProvider:
     """Answers the scope-classifier call and the answer call, recording both."""
 
-    def __init__(self, *, in_scope: bool = True, answer: str = GENERATED_ANSWER):
-        self._scope_verdict = IN_SCOPE_LABEL if in_scope else OUT_OF_SCOPE_LABEL
+    def __init__(
+        self,
+        *,
+        in_scope: bool = True,
+        answer: str = GENERATED_ANSWER,
+        scope_verdict: str | None = None,
+    ):
+        # `scope_verdict` overrides the label so a test can feed the classifier an unrecognized answer.
+        self._scope_verdict = scope_verdict or (IN_SCOPE_LABEL if in_scope else OUT_OF_SCOPE_LABEL)
         self._answer = answer
         self.calls: list[dict] = []
 
