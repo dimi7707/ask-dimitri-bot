@@ -23,6 +23,8 @@ class RaisingSession:
     def get(self, *args, **kwargs):
         raise self._error
 
+    def rollback(self) -> None: ...
+
 
 def _provider_failing_with(error: Exception) -> PgVectorStoreProvider:
     # create_engine is lazy: no connection is attempted until a session uses it.
@@ -61,6 +63,6 @@ def test_similarity_search_does_not_translate_a_programming_error():
 
 def test_write_path_errors_are_not_translated():
     with pytest.raises(OperationalError):
-        _provider_failing_with(_operational_error()).upsert_document(
-            "00000000-0000-0000-0000-000000000001", "f.pdf", "cv", "1"
+        _provider_failing_with(_operational_error()).replace_document(
+            "00000000-0000-0000-0000-000000000001", "f.pdf", "cv", "1", []
         )
