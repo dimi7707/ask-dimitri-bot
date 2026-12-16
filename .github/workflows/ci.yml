@@ -1,0 +1,89 @@
+# Lint and the full test suite on every PR and every push to main.
+#
+# The provider suites (pgvector, S3) skip themselves when Postgres or LocalStack is unreachable, so
+# the pytest step loads tests/fail_on_skip_plugin.py: a skip here is a failure, not a green run.
+# Service images and ports match docker/docker-compose.yml, which is also what the tests default to.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  # A newer push to the same PR supersedes the older run; main pushes are never cancelled.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: askdimitri
+        ports:
+          - 55432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d askdimitri"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+      localstack:
+        image: localstack/localstack:3
+        env:
+          SERVICES: s3
+        ports:
+          - 45660:4566
+        options: >-
+          --health-cmd "curl -sf http://localhost:4566/_localstack/health"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 20
+
+    env:
+      # Same values as .env.example. No real AWS credentials exist in CI and Bedrock is never called.
+      DATABASE_URL: postgresql+psycopg://postgres:postgres@localhost:55432/askdimitri
+      S3_ENDPOINT_URL: http://localhost:45660
+      S3_BUCKET_NAME: askdimitri-documents
+      AWS_REGION: us-east-1
+      # boto3 signs LocalStack requests, which ignores the values.
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      # LlamaIndex downloads tokenizer data on first use; pointing it at one folder lets it be cached.
+      NLTK_DATA: ${{ github.workspace }}/.cache/llama-data/nltk
+      TIKTOKEN_CACHE_DIR: ${{ github.workspace }}/.cache/llama-data/tiktoken
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          python-version: "3.12"
+
+      - name: Cache LlamaIndex tokenizer data
+        uses: actions/cache@v4
+        with:
+          path: .cache/llama-data
+          key: llama-data-${{ runner.os }}-${{ hashFiles('uv.lock') }}
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Lint
+        run: uv run ruff check .
+
+      - name: Apply migrations
+        run: uv run alembic upgrade head
+
+      - name: Test
+        run: uv run python -m pytest -p tests.fail_on_skip_plugin --cov=app --cov=ingestion --cov-report=term
