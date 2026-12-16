@@ -7,14 +7,18 @@ so its first run is expected to be green. Each task that changes files is one co
 
 - [ ] 1.1 With the local stack up (`make up`), run `uv run pytest` and record the passed count and
       that skipped is 0. This is the number to compare against at the end.
-- [ ] 1.2 Run `uv run pytest` with the stack down and record the skipped count (the two provider
+- [x] 1.2 Run `uv run pytest` with the stack down and record the skipped count (the two provider
       suites): this is the silent-green defect the ticket describes.
+
+> Recorded baselines: stack down, 395 passed / 8 skipped (task 1.2). Task 1.1 (stack up) was not run:
+> the Docker daemon was not available. The tiktoken/NLTK directories are `NLTK_DATA` / `TIKTOKEN_CACHE_DIR`
+> overrides (task 4.1), so the workflow caches `.cache/llama-data`. Final local count: 405 passed, 8 skipped.
 
 ## 2. Tooling and fail-on-skip hook
 
-- [ ] 2.1 Add `ruff`, `pytest-cov` and `pyyaml` to the `dev` group in `pyproject.toml` and refresh
+- [x] 2.1 Add `ruff`, `pytest-cov` and `pyyaml` to the `dev` group in `pyproject.toml` and refresh
       `uv.lock` — **AC-6, AC-4**, `pyproject.toml`, `uv.lock`
-- [ ] 2.2 Write `tests/ci/__init__.py` and `tests/ci/test_fail_on_skip.py` (pytester, enabled with
+- [x] 2.2 Write `tests/ci/__init__.py` and `tests/ci/test_fail_on_skip.py` (pytester, enabled with
       `pytest_plugins = ["pytester"]` in the module; each case loads the real
       `tests.fail_on_skip_plugin`): a run with a skip exits non-zero; a run of only passing tests
       exits 0; without the plugin a skip exits 0; and a subprocess run of
@@ -25,39 +29,39 @@ so its first run is expected to be green. Each task that changes files is one co
 
 ## 3. Ruff
 
-- [ ] 3.1 Add `[tool.ruff]` / `[tool.ruff.lint]` (`E,F,I,B,UP`, 120 cols, py312, bugbear
+- [x] 3.1 Add `[tool.ruff]` / `[tool.ruff.lint]` (`E,F,I,B,UP`, 120 cols, py312, bugbear
       `extend-immutable-calls` for FastAPI `Depends`/`Query`) to `pyproject.toml`; run
       `uv run ruff check .` and list what remains — **AC-7**, `pyproject.toml`
-- [ ] 3.2 Run `uv run ruff check --fix .` as **its own commit**, mechanical changes only. Review the
+- [x] 3.2 Run `uv run ruff check --fix .` as **its own commit**, mechanical changes only. Review the
       diff: no behavior edits. Re-run the full suite; the passed count must equal task 1.1 plus the
       tests added under `tests/ci/` so far — **AC-7**, existing `.py` files
-- [ ] 3.3 Resolve any remaining non-fixable finding (expected: `UP047` at
+- [x] 3.3 Resolve any remaining non-fixable finding (expected: `UP047` at
       `app/integrations/_registry.py:6`) with a narrow, commented ignore (never a
       blanket rule ignore); `uv run ruff check .` exits 0 — **AC-4, AC-7**, `pyproject.toml`
-- [ ] 3.4 Prove the lint gate: introduce an unused import locally, confirm `ruff check` exits
+- [x] 3.4 Prove the lint gate: introduce an unused import locally, confirm `ruff check` exits
       non-zero, revert — **AC-4**
 
 ## 4. Workflow
 
-- [ ] 4.1 Find where the LlamaIndex tests download tiktoken/NLTK data (run the document-processing
+- [x] 4.1 Find where the LlamaIndex tests download tiktoken/NLTK data (run the document-processing
       tests with an empty cache and inspect new files). Record the directory; if it cannot be
       located reliably, record "uncached" and skip 4.3's cache step (run-time optimisation only)
-- [ ] 4.2 Create `.github/workflows/ci.yml`: triggers, `permissions: contents: read`,
+- [x] 4.2 Create `.github/workflows/ci.yml`: triggers, `permissions: contents: read`,
       `timeout-minutes: 15`, concurrency per ref cancelling only on `pull_request`, Postgres and
       LocalStack `services:` (compose images, ports 55432/45660, health checks), job env from
       `.env.example` plus dummy AWS credentials, steps `uv sync --locked` → `ruff check` →
       `alembic upgrade head` → `python -m pytest --cov=app --cov=ingestion --cov-report=term` with
       the pytest step passing `-p tests.fail_on_skip_plugin` — **AC-1, 2, 3, 4, 6, 9**,
       `.github/workflows/ci.yml`
-- [ ] 4.3 Add the `actions/cache@v4` step for the directory from 4.1, keyed on `uv.lock`
+- [x] 4.3 Add the `actions/cache@v4` step for the directory from 4.1, keyed on `uv.lock`
       (optimisation; not tied to an AC), `.github/workflows/ci.yml`
-- [ ] 4.4 Write `tests/ci/test_workflow.py`: parse `.github/workflows/ci.yml` and assert the pytest
+- [x] 4.4 Write `tests/ci/test_workflow.py`: parse `.github/workflows/ci.yml` and assert the pytest
       step runs `python -m pytest` with `-p tests.fail_on_skip_plugin`, no step sets `continue-on-error` or ends in `|| true`, the job has `timeout-minutes: 15`, and both
       services are declared — **AC-3, AC-9**, `tests/ci/test_workflow.py`
 
 ## 5. Docs
 
-- [ ] 5.1 Add a "Run what CI runs" section to `README.md`: `cp .env.example .env`,
+- [x] 5.1 Add a "Run what CI runs" section to `README.md`: `cp .env.example .env`,
       `docker compose -f docker/docker-compose.yml up -d --wait postgres localstack`, `make migrate`,
       `uv run ruff check .`, and
       `uv run python -m pytest -p tests.fail_on_skip_plugin --cov=app --cov=ingestion --cov-report=term`; note
