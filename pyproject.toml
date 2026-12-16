@@ -25,6 +25,26 @@ dev = [
     "httpx>=0.28.1",
     "pytest>=9.1.1",
     "pytest-asyncio>=1.4.0",
+    "pytest-cov>=7.1.0",
     "python-docx>=1.2.0",
+    "pyyaml>=6.0.3",
     "reportlab>=5.0.1",
+    "ruff>=0.17.7",
 ]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.ruff.lint.flake8-bugbear]
+# FastAPI declares dependencies as call expressions in parameter defaults (`Depends(...)`), which
+# bugbear's B008 flags as a mistake; here it is the framework's idiom.
+extend-immutable-calls = ["fastapi.Depends", "fastapi.Query"]
+
+[tool.ruff.lint.per-file-ignores]
+# UP047 asks for PEP 695 type parameters, whose only available rewrite is ruff's unsafe fix; the
+# TypeVar form is intentional here and rewriting business code is out of scope for adb-009.
+"app/integrations/_registry.py" = ["UP047"]

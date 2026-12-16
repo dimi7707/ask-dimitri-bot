@@ -2,7 +2,8 @@ import uuid
 from contextlib import contextmanager
 
 from sqlalchemy import create_engine, delete, select
-from sqlalchemy.exc import OperationalError, TimeoutError as PoolTimeoutError
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from sqlmodel import Session
 
 from app.integrations.errors import ProviderUnavailableError

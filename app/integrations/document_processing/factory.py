@@ -1,8 +1,9 @@
-from typing import Callable
+from collections.abc import Callable
 
 from app.core.config import Settings, get_settings
 from app.integrations._registry import resolve_provider
 from app.integrations.document_processing.base import DocumentProcessor
+
 
 def _build_llamaindex_processor() -> DocumentProcessor:
     from app.integrations.document_processing.llamaindex_provider import LlamaIndexDocumentProcessor
