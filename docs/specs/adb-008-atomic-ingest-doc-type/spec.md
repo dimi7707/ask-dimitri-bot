@@ -61,7 +61,7 @@ Verified against `origin/main` (a6baef6; re-checked after 96326b1 — the interv
   `<doc_type>`.
 - **AC-5** (invariant) — IF a key is not of that exact form or its `<doc_type>` is not in the closed set (e.g.
   `documents/cv.pdf`, `documents/CV/x.pdf`, `documents/cv/old/x.pdf`, `documents/otros/x.pdf`, `documents/cv/` with an
-  empty file segment), THEN
+  empty file segment, or a `.` / `..` file segment), THEN
   the system SHALL log a warning naming the key, ingest nothing for it (no download, no embedding,
   no write), and continue with the remaining keys. This applies to keys found under a prefix and to
   keys given explicitly on the command line, and a run that only skipped keys still exits with

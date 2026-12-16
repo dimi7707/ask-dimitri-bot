@@ -53,7 +53,13 @@ def document_id_for(key: str) -> str:
 def doc_type_for(key: str) -> str:
     """The semantic doc_type encoded in `key`, or UnrecognizedDocumentKeyError."""
     parts = key.split("/")
-    if len(parts) != 3 or not all(parts) or parts[0] != KEY_ROOT or parts[1] not in DOC_TYPES:
+    if (
+        len(parts) != 3
+        or not all(parts)
+        or parts[2] in (".", "..")
+        or parts[0] != KEY_ROOT
+        or parts[1] not in DOC_TYPES
+    ):
         raise UnrecognizedDocumentKeyError(
             f"{key!r} does not match {KEY_ROOT}/<doc_type>/<file> with doc_type in {sorted(DOC_TYPES)}"
         )

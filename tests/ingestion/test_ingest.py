@@ -199,6 +199,8 @@ def test_ingest_document_rejects_an_unsupported_file_type_without_persisting_any
         "documents/cv/old/x.pdf",
         "documents/otros/x.pdf",
         "documents/cv/",
+        "documents/cv/..",
+        "documents/cv/.",
         "other/cv/x.pdf",
     ],
 )
