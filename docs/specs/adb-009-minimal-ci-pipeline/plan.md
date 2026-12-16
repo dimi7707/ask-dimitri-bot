@@ -19,9 +19,12 @@
   `docker/docker-compose.yml` means no `TEST_*` override is needed.
 - `alembic/env.py:20` takes the URL from `get_settings().database_url` (env var `DATABASE_URL`), and
   the first migration runs `CREATE EXTENSION IF NOT EXISTS vector`.
-- Measured baseline (`ruff check .`, no config): ~47 findings at default rules, 38 of them in the
-  `E,F,I,B,UP` families at any width; `E501` is ~800 at 88 columns, 159 at 100, 0 at 120. 34 are
-  autofixable; the non-fixable ones are `B008` (FastAPI `Depends` defaults).
+- Measured baseline (ruff 0.17.7, `--isolated`; the numbers depend on the ruff version `uv.lock`
+  will resolve): ~47 findings at ruff's default rules. With `E,F,I,B,UP`, py312, 120 columns:
+  26 findings, 21 autofixable; `E501` is ~800 at 88 columns, 159 at 100, 0 at 120. With bugbear's
+  `extend-immutable-calls` for FastAPI `Depends` (4 `B008` in `app/api/routes/chat.py`) 22 remain:
+  21 autofixable plus one non-fixable `UP047` at `app/integrations/_registry.py:6` (a PEP 695
+  rewrite of business code, so it gets a narrow commented ignore, not a rewrite).
 
 ## Decisions
 
@@ -49,13 +52,16 @@ No real AWS credentials and no Bedrock access exist in CI.
 costs minutes; the GitHub `services:` block starts only the two dependencies. The LocalStack init
 script (bucket creation) is not mounted: the S3 tests create their own uniquely named bucket.
 
-### Fail-on-skip lives in a pytest hook gated by an env var
+### Fail-on-skip is an opt-in pytest plugin module
 
-A `pytest_sessionfinish` hook in `tests/conftest.py`: when env `CI_FAIL_ON_SKIP` is `1` and the
-terminal reporter's `skipped` count is greater than 0, set `session.exitstatus` to non-zero and
-print the skipped reasons. The workflow sets the variable on the pytest step only (Q3/Q4), so local
-`make test` is unchanged. A hook rather than a shell `grep` of the summary: it reads the structured
-count, not text that a pytest upgrade can reword.
+A plugin module `tests/fail_on_skip_plugin.py` whose `pytest_sessionfinish` hook sets
+`session.exitstatus` to non-zero and prints the skip reasons when the terminal reporter's `skipped`
+count is greater than 0. It is **not** loaded by default: the CI pytest command passes
+`-p tests.fail_on_skip_plugin` (Q3/Q4), so a plain local `make test` is unchanged and there is no
+environment variable to forget or rename. A hook rather than a shell `grep` of the summary: it reads
+the structured count, not text that a pytest upgrade can reword. Because the plugin is a real
+importable module, its test loads that same module into the pytester run (it never copies the hook),
+so deleting or breaking the hook fails the test.
 *Rejected:* `-W error`/`--strict-markers` — neither affects `skipif`; parsing `-rs` output — brittle;
 `pytest --runxfail` — unrelated.
 
@@ -71,7 +77,7 @@ dependencies and the ruff config → mechanical `ruff check --fix` in its own co
 
 ### Coverage reported, never gated
 
-`pytest-cov` added to the `dev` group; the percentage comes from the workflow's pytest flags, not
+`pytest-cov` (and `pyyaml`, for the workflow test) added to the `dev` group; the percentage comes from the workflow's pytest flags, not
 from `addopts`, so local runs do not change. No `--cov-fail-under` (AC-6, Q10).
 
 ### Caching
@@ -90,8 +96,9 @@ hook; dependency direction is untouched.
 |---|---|---|
 | CI | `.github/workflows/ci.yml` | New workflow (AC-1, 2, 3, 4, 6, 9) |
 | Tooling | `pyproject.toml`, `uv.lock` | `ruff`, `pytest-cov` in `dev`; `[tool.ruff]` config (AC-4, 6, 7) |
-| Test infra | `tests/conftest.py` | Env-gated fail-on-skip hook (AC-3) |
-| Test infra | `tests/ci/test_fail_on_skip.py` | Proves the hook (AC-3) |
+| Test infra | `tests/fail_on_skip_plugin.py` | Opt-in fail-on-skip hook (AC-3) |
+| Test infra | `tests/ci/__init__.py`, `tests/ci/test_fail_on_skip.py` | Proves the hook via pytester; enables it with `pytest_plugins = ["pytester"]` in that module (AC-3) |
+| Test infra | `tests/ci/test_workflow.py` | Parses `ci.yml` and asserts the pytest step passes `-p tests.fail_on_skip_plugin` (AC-3) |
 | Source | existing `.py` files | Mechanical `ruff --fix` edits only, one commit (AC-7) |
 | Docs | `README.md` | "Run what CI runs" section (AC-8) |
 
@@ -103,8 +110,8 @@ rule-driven rewrites (import order, typing modernization), reviewed as such.
 
 | AC | Invariant | Chokepoint | Proof |
 |---|---|---|---|
-| AC-3 | A CI run with any skipped test fails | `pytest_sessionfinish` hook in `tests/conftest.py`, active only when `CI_FAIL_ON_SKIP=1` | `tests/ci/test_fail_on_skip.py` (pytester: with the var set a run containing a `skip` exits non-zero, with it unset exits 0; a run of only passing tests exits 0). End-to-end: a PR run with the Postgres service deliberately removed fails. |
-| AC-5 | No raw SDK/framework import outside `*_provider.py` | `test_no_module_outside_provider_files_imports_a_raw_sdk_or_framework` in `tests/architecture/test_integration_boundaries.py` (existing, unchanged) | That test itself; CI's contribution is that pytest always runs. End-to-end: a throwaway PR adding `import boto3` to a non-provider module under `app/` shows a red job. |
+| AC-3 | A CI run with any skipped test fails | `pytest_sessionfinish` hook in `tests/fail_on_skip_plugin.py`, loaded by the workflow's `-p tests.fail_on_skip_plugin` | `tests/ci/test_fail_on_skip.py` (pytester loading the real module: a run with a skip exits non-zero; a run of only passing tests exits 0; without the plugin a skip exits 0). `tests/ci/test_workflow.py` asserts the workflow's pytest step carries the `-p` flag, so the wiring cannot be dropped silently. End-to-end: a throwaway PR with the **LocalStack** service removed (Postgres kept, so migration still succeeds) goes red at the pytest step with the skip message. |
+| AC-5 | No raw SDK/framework import in `app/` or `ingestion/` outside `*_provider.py` modules directly under `app/integrations/<kind>/` | `test_no_module_outside_provider_files_imports_a_raw_sdk_or_framework` in `tests/architecture/test_integration_boundaries.py` (existing, unchanged) | That test itself; CI's contribution is that pytest always runs. End-to-end: a throwaway PR adding `import boto3` to a non-provider module under `app/` shows a red job. |
 
 The workflow is deliberately *not* a second enforcement point for AC-5: it only guarantees the
 existing test runs.

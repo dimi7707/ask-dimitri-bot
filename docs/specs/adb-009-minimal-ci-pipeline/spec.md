@@ -24,7 +24,8 @@ real-dependency tests never having run.
 
 - Every PR, and every push to `main`, gets lint and the full test suite run for it with no human
   action.
-- "Green" means the provider suites **ran**, not that they were skipped.
+- "Green" means no test was skipped, in particular not the two provider suites for want of Postgres
+  or LocalStack. (Deleting or deselecting a suite is outside what CI detects.)
 - Lint starts at a rule set that passes today, without rewriting business logic.
 - Coverage is visible, never a gate.
 - A developer can run the same checks locally from documented commands.
@@ -43,7 +44,8 @@ real-dependency tests never having run.
 
 - **AC-1** — WHEN a pull request is opened or updated, or a commit is pushed to `main`, the system
   SHALL run one CI workflow consisting of dependency install, lint, database migration, and the
-  test suite, and report a single pass/fail status on the commit.
+  test suite, and report a single pass/fail status on the latest commit (a run superseded by a
+  newer push to the same PR is cancelled and reports no result for the older commit).
 - **AC-2** — WHILE the workflow runs the test suite, the system SHALL provide a reachable
   Postgres with the pgvector extension and a reachable LocalStack S3, both configured as
   `.env.example` and `docker/docker-compose.yml` configure them, with migrations applied to the
@@ -51,12 +53,12 @@ real-dependency tests never having run.
 - **AC-3 (invariant)** — IF the pytest run in CI reports one or more skipped tests, THEN the
   workflow SHALL fail.
 - **AC-4** — IF `ruff check` reports any violation, THEN the workflow SHALL fail.
-- **AC-5 (invariant)** — IF a change makes production code outside `app/integrations/` import
-  `boto3` (or another module the architecture test forbids), THEN the workflow SHALL fail.
+- **AC-5 (invariant)** — IF a change makes any module under `app/` or `ingestion/` other than a
+  provider module (`*_provider.py` directly under `app/integrations/<kind>/`) import `boto3`,
+  `botocore`, `langchain*` or `llama_index*`, THEN the workflow SHALL fail.
 - **AC-6** — WHEN the test suite finishes, the workflow SHALL print the total test coverage
   percentage to the job log, and SHALL NOT fail because of its value.
-- **AC-7** — The repository SHALL configure ruff so that `ruff check` passes on `main` as merged,
-  with any autofixes needed to get there committed separately from the configuration.
+- **AC-7** — The repository SHALL configure ruff so that `ruff check` passes on `main` as merged.
 - **AC-8** — The README SHALL document the local commands that reproduce what CI runs (lint,
   migrate, full test suite against the local stack).
 - **AC-9** — IF the workflow has not finished within **15 minutes**, THEN the
@@ -80,8 +82,9 @@ All **Closed** after the blindspot pass.
 5. **Job limit and triggers — Closed.** 15-minute timeout (AC-9: N = 15); a newer push to the same
    PR cancels the in-progress run; PRs from forks run (no secrets are used or needed); workflow
    permissions limited to `contents: read`.
-6. **Docs/spec-only PRs — Closed.** CI always runs; no path filters, so the check always reports
-   and can later be made required on `main` without blocking docs PRs.
+6. **Docs/spec-only PRs — Closed.** CI always runs; no path filters, so the check reports on every
+   PR and can later be made required on `main` without blocking docs PRs. Limitation: GitHub does not
+   start `pull_request` runs on a PR with merge conflicts; such a PR shows no check until resolved.
 7. **Pinning — Closed.** Actions pinned to major tags; service images identical to
    `docker/docker-compose.yml` (`pgvector/pgvector:pg16`, `localstack/localstack:3`) so local and CI
    match.

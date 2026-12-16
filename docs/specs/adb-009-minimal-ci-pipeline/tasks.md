@@ -12,13 +12,14 @@ so its first run is expected to be green. Each task is one commit in the impleme
 
 ## 2. Tooling and fail-on-skip hook
 
-- [ ] 2.1 Add `ruff` and `pytest-cov` to the `dev` group in `pyproject.toml` and refresh `uv.lock`
-      — **AC-6, AC-4**, `pyproject.toml`, `uv.lock`
-- [ ] 2.2 Write `tests/ci/test_fail_on_skip.py` first, using the `pytester` fixture, covering: var
-      set + a skipped test → non-zero exit; var set + only passing tests → zero exit; var unset + a
-      skipped test → zero exit. Confirm it fails with no hook — **AC-3**
-- [ ] 2.3 Add the env-gated `pytest_sessionfinish` hook to `tests/conftest.py` so 2.2 passes, and
-      confirm the rest of the suite is unchanged — **AC-3**, `tests/conftest.py`
+- [ ] 2.1 Add `ruff`, `pytest-cov` and `pyyaml` to the `dev` group in `pyproject.toml` and refresh
+      `uv.lock` — **AC-6, AC-4**, `pyproject.toml`, `uv.lock`
+- [ ] 2.2 Write `tests/ci/__init__.py` and `tests/ci/test_fail_on_skip.py` (pytester, enabled with
+      `pytest_plugins = ["pytester"]` in the module; each case loads the real
+      `tests.fail_on_skip_plugin`): a run with a skip exits non-zero; a run of only passing tests
+      exits 0; without the plugin a skip exits 0. Add `tests/fail_on_skip_plugin.py` in the same
+      commit. Before committing, confirm locally that the test goes red when the hook body is
+      removed — **AC-3**, `tests/fail_on_skip_plugin.py`, `tests/ci/`
 
 ## 3. Ruff
 
@@ -28,7 +29,8 @@ so its first run is expected to be green. Each task is one commit in the impleme
 - [ ] 3.2 Run `uv run ruff check --fix .` as **its own commit**, mechanical changes only. Review the
       diff: no behavior edits. Re-run the full suite; the passed count must equal task 1.1 plus the
       new hook tests — **AC-7**, existing `.py` files
-- [ ] 3.3 Resolve any remaining non-fixable finding with a narrow, commented ignore (never a
+- [ ] 3.3 Resolve any remaining non-fixable finding (expected: `UP047` at
+      `app/integrations/_registry.py:6`) with a narrow, commented ignore (never a
       blanket rule ignore); `uv run ruff check .` exits 0 — **AC-4, AC-7**, `pyproject.toml`
 - [ ] 3.4 Prove the lint gate: introduce an unused import locally, confirm `ruff check` exits
       non-zero, revert — **AC-4**
@@ -37,23 +39,27 @@ so its first run is expected to be green. Each task is one commit in the impleme
 
 - [ ] 4.1 Find where the LlamaIndex tests download tiktoken/NLTK data (run the document-processing
       tests with an empty cache and inspect new files). Record the directory; if it cannot be
-      located reliably, record "uncached" and skip 4.3's cache step — **AC-9** (time budget)
+      located reliably, record "uncached" and skip 4.3's cache step (run-time optimisation only)
 - [ ] 4.2 Create `.github/workflows/ci.yml`: triggers, `permissions: contents: read`,
       `timeout-minutes: 15`, concurrency per ref cancelling only on `pull_request`, Postgres and
       LocalStack `services:` (compose images, ports 55432/45660, health checks), job env from
       `.env.example` plus dummy AWS credentials, steps `uv sync --locked` → `ruff check` →
       `alembic upgrade head` → `pytest --cov=app --cov=ingestion --cov-report=term` with
-      `CI_FAIL_ON_SKIP=1` on the pytest step only — **AC-1, 2, 3, 4, 6, 9**,
+      the pytest step passing `-p tests.fail_on_skip_plugin` — **AC-1, 2, 3, 4, 6, 9**,
       `.github/workflows/ci.yml`
 - [ ] 4.3 Add the `actions/cache@v4` step for the directory from 4.1, keyed on `uv.lock`
-      — **AC-9**, `.github/workflows/ci.yml`
+      (optimisation; not tied to an AC), `.github/workflows/ci.yml`
+- [ ] 4.4 Write `tests/ci/test_workflow.py`: parse `.github/workflows/ci.yml` and assert the pytest
+      step contains `-p tests.fail_on_skip_plugin`, the job has `timeout-minutes: 15`, and both
+      services are declared — **AC-3, AC-9**, `tests/ci/test_workflow.py`
 
 ## 5. Docs
 
-- [ ] 5.1 Add a "Run what CI runs" section to `README.md`: `make up`, `uv run ruff check .`,
-      `uv run alembic upgrade head` (or `make migrate`), and
-      `CI_FAIL_ON_SKIP=1 uv run pytest --cov=app --cov=ingestion --cov-report=term`; note that
-      without `CI_FAIL_ON_SKIP` the provider suites skip when the stack is down — **AC-8**,
+- [ ] 5.1 Add a "Run what CI runs" section to `README.md`: `cp .env.example .env`,
+      `docker compose -f docker/docker-compose.yml up -d postgres localstack`, `make migrate`,
+      `uv run ruff check .`, and
+      `uv run pytest -p tests.fail_on_skip_plugin --cov=app --cov=ingestion --cov-report=term`; note
+      that without the `-p` flag the provider suites skip when the stack is down — **AC-8**,
       `README.md`
 
 ## 6. Verify in CI (evidence goes in the implementing PR description)
@@ -64,7 +70,8 @@ so its first run is expected to be green. Each task is one commit in the impleme
       → job red at the lint step — **AC-4**
 - [ ] 6.3 On a throwaway draft PR: add `import boto3` to a module under `app/` outside a provider
       → job red on `test_no_module_outside_provider_files_imports_a_raw_sdk_or_framework` — **AC-5**
-- [ ] 6.4 On a throwaway draft PR: remove the Postgres service from the workflow → job red because of
+- [ ] 6.4 On a throwaway draft PR: remove the **LocalStack** service from the workflow (Postgres stays,
+      so `alembic upgrade head` still succeeds) → job red at the pytest step because of
       skipped tests, not because of a pass — **AC-3**
 - [ ] 6.5 Confirm the log reports a coverage percentage and the job does not fail on its value
       — **AC-6**
@@ -92,10 +99,10 @@ ticket out of scope).
 |---|---|---|
 | AC-1 | 4.2, 6.1 | Green workflow run on the implementing PR and on `main` after merge |
 | AC-2 | 4.2, 6.1 | `tests/integrations/vector_store/test_pgvector_provider.py` and `tests/integrations/storage/test_s3_provider.py` run, 0 skipped, in CI log |
-| AC-3 | 2.2, 2.3, 6.4 | `tests/ci/test_fail_on_skip.py`; red run with Postgres service removed |
+| AC-3 | 2.2, 4.2, 4.4, 6.4 | `tests/ci/test_fail_on_skip.py`; `tests/ci/test_workflow.py`; red run with LocalStack service removed |
 | AC-4 | 2.1, 3.3, 3.4, 6.2 | Local non-zero exit on injected violation; red run on throwaway PR |
 | AC-5 | 6.3 | `tests/architecture/test_integration_boundaries.py` (existing) red on throwaway PR |
 | AC-6 | 2.1, 4.2, 6.5 | Coverage percentage in the CI log; job green regardless of value |
 | AC-7 | 3.1, 3.2, 3.3 | `uv run ruff check .` exits 0 on the PR head; autofix is a separate commit |
 | AC-8 | 5.1, 6.6 | README section; commands reproduced from a clean clone |
-| AC-9 | 4.1, 4.2, 4.3 | `timeout-minutes: 15` in the workflow; cold-run duration recorded in the PR |
+| AC-9 | 4.2, 4.4, 6.1 | `tests/ci/test_workflow.py` asserts `timeout-minutes: 15`; cold-run duration from 6.1 recorded in the PR |
