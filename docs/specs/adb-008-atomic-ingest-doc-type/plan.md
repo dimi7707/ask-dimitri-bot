@@ -34,7 +34,11 @@ ingestion and every fake for no second use case.
 ### Per-document serialization by upserting the registry row first (AC-7)
 
 Inside the transaction the first statement is a PostgreSQL
-`INSERT … ON CONFLICT (id) DO UPDATE SET filename, doc_type, version`. That takes the row lock on
+`INSERT … ON CONFLICT (id) DO UPDATE SET filename, doc_type, version, ingested_at`. The statement is
+Core, so the model's Python-side `default_factory` does not apply: the INSERT supplies `id` and
+`ingested_at` (UTC now) explicitly — `ingested_at` is `NOT NULL` with no server default — and the
+conflict branch **refreshes** `ingested_at`, so the registry always describes the run whose chunks
+are stored (today a re-ingest leaves it unchanged; this is a deliberate, small change). That takes the row lock on
 `documents.id` and holds it until commit, so a concurrent `replace_document` for the same id
 blocks at its own first statement, then (READ COMMITTED: each statement sees the latest committed
 data) deletes the winner's chunks and inserts its own. It also covers first-time ingestion, where
@@ -47,7 +51,7 @@ assuming one operator — rejected by the user (spec Q6).
 ### Key validation lives in ingestion, before any I/O (AC-4, AC-5)
 
 `doc_type_for(key)` in `ingestion/ingest.py` parses `documents/<doc_type>/<file>` (exactly three
-segments, case-sensitive) against `DOC_TYPES = frozenset({"cv", "perfil_tecnico", "intereses"})` and
+segments, case-sensitive, each non-empty) against `DOC_TYPES = frozenset({"cv", "perfil_tecnico", "intereses"})` and
 raises `UnrecognizedDocumentKeyError` otherwise. `ingest_document` calls it **first**, so a bad key
 is never downloaded, chunked, or embedded. It is a new exception defined in `ingestion/ingest.py`
 (ingestion code, not a provider, so the repo's domain-error cause-chaining gate does not apply).
@@ -71,8 +75,10 @@ store. Rejected: also guarding in the provider — a second place for the same r
 
 ### Convention is documented where operators read it
 
-README (the local-ingest example, the `make ingest` example, the "Upload the profile documents
-under a `documents/` prefix" paragraph and the `--prefix documents/` production example), the
+README (the local-ingest example, the `make ingest` example, the paragraph after it that says
+prior chunks are deleted before new ones are inserted and unsupported extensions are skipped, the
+"Upload the profile documents under a `documents/` prefix" paragraph and the `--prefix documents/`
+production example), the
 `Makefile` `ingest` comment, and `Guía de configuración AWS` (second brain, outside this repo —
 updated after merge by the second-brain skill, not in this PR) gain the
 `documents/<doc_type>/<file>` convention, the closed set, the skip-with-warning behavior, and the
@@ -99,8 +105,9 @@ port imports nothing from ingestion. No schema change, no migration (`doc_type` 
 
 | AC | Invariant | Chokepoint | Proof |
 |---|---|---|---|
-| AC-1 | Failed write leaves previous document intact | The single transaction in `PgVectorStoreProvider.replace_document` (one commit; rollback on any exception) | `test_pgvector_provider.py`: seed a document, then call `replace_document` with a chunk whose embedding has the wrong dimension (the database rejects the insert — a real failure, not a mock); assert the old registry row and chunks are unchanged. Ingest level: fake store raising in `replace_document` leaves the fake's prior state (fake mirrors all-or-nothing) |
+| AC-1 | Failed replace leaves previous document intact | The single transaction in `PgVectorStoreProvider.replace_document` (one commit; rollback on any exception) | `test_pgvector_provider.py`: seed a document, then call `replace_document` with a new `doc_type`/version and two chunks, the second with `chunk_text=None` (violates `NOT NULL` when the insert flushes — a database-side failure raised **after** the registry upsert, the delete and the first insert ran in the same transaction); assert the old registry row (including `ingested_at`) and chunks are unchanged. A second case injects the failure in the delete step. (The wrong-dimension route is not used: pgvector may reject it client-side before any statement runs.) Ingest level: fake store raising in `replace_document` leaves the fake's prior state (fake mirrors all-or-nothing) |
 | AC-2 | Exactly the latest run's chunks | The `delete(DocumentChunk)` inside `replace_document`, the only one in `app/` and `ingestion/` | `test_pgvector_provider.py` reindex test (replace twice with different chunk sets, search returns only the second) + the single-deleter gate below |
+| AC-4, AC-5 | Only well-formed keys with a closed-set `doc_type` reach the store | `doc_type_for`, called first in `ingest_document` (before download, chunking, embedding). The store itself accepts any `str` `doc_type` — nothing below ingestion enforces the closed set, deliberately (it must not know S3 key conventions) | `test_ingest.py`: `test_doc_type_is_taken_from_the_type_folder`, `test_malformed_keys_are_skipped` (every key AC-5 lists, asserting the fake store, storage and embedder were never touched) |
 | AC-7 | Concurrent runs never mix or double | The registry upsert at the top of `replace_document` (row lock until commit) | **Deterministic:** `test_pgvector_provider.py` holds the document's registry row locked from a second session (`SELECT … FOR UPDATE`), starts `replace_document` for the same id in a thread, asserts it has **not** finished after a short wait, releases the lock, and asserts it then finishes — this fails if the upsert-first lock is removed. **Smoke:** at most 3 threads (the provider pool is 1 + 2 overflow) replace one id with distinct chunk sets; stored chunks equal exactly one thread's set. The smoke test can pass by luck and is not the proof |
 
 ## Gates this change adds
@@ -109,7 +116,10 @@ port imports nothing from ingestion. No schema change, no migration (`doc_type` 
   `ingestion/` that references `DocumentChunk` or the string `document_chunks`, any call named
   `delete` (bare, aliased import, `sqlalchemy.delete`, `.delete(...)`, `query(...).delete()`,
   `__table__.delete()`, `session.delete(...)`) or any string constant matching `DELETE` / `TRUNCATE`
-  (case-insensitive, including f-string pieces) counts as a deletion. Exactly one is allowed and it
+  (a whole string constant, docstrings excluded, whose stripped text matches `^(DELETE\s+FROM|TRUNCATE)\b`,
+  case-insensitive; f-string literal pieces are checked individually) counts as a deletion. A module
+  "references" the model if it has a `Name` or an `Attribute` ending in `DocumentChunk` (so
+  `models.DocumentChunk` counts), or a string constant containing `document_chunks`. Exactly one is allowed and it
   must sit lexically inside `PgVectorStoreProvider.replace_document`; anything else fails. Migrations
   and tests are excluded. **Not caught:** a deletion in a module that never names the model or the
   table (dynamic `getattr`/`metadata.tables[...]` access, a database-level cascade or trigger), and

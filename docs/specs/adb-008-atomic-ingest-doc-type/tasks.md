@@ -20,7 +20,10 @@ stack (`make up`).
       `VectorStoreProvider` Protocol and, in the same step, to the 4 fakes (`test_factory.py` asserts
       `isinstance(..., VectorStoreProvider)` on a `runtime_checkable` Protocol, so a fake without it
       turns red) — **AC-1, AC-2**, `base.py`, `tests/integrations/vector_store/test_factory.py`,
-      `tests/api/fakes.py`, `tests/services/test_retrieval.py`, `tests/ingestion/test_ingest.py`
+      `tests/api/fakes.py`, `tests/services/test_retrieval.py`, `tests/ingestion/test_ingest.py`.
+      The ingestion `FakeVectorStore.replace_document` is all-or-nothing (a failure injected before
+      commit leaves state unchanged); fake-level tests prove ingestion's control flow only — the
+      real-database proof of AC-1 is in 2.3
 - [ ] 2.2 Implement it in `PgVectorStoreProvider`: one session; `INSERT … ON CONFLICT (id) DO UPDATE`
       on `documents` first, then `delete(DocumentChunk)`, then the chunk inserts, then one commit;
       explicit rollback on any exception — **AC-1, AC-2, AC-7**, `pgvector_provider.py`
@@ -29,8 +32,12 @@ stack (`make up`).
   - `test_replace_document_registers_the_document_and_makes_chunks_searchable` — AC-2
   - `test_replace_document_twice_leaves_only_the_second_runs_chunks` — AC-2
   - `test_replace_document_leaves_other_documents_untouched` — AC-2
-  - `test_replace_document_failure_keeps_previous_registry_row_and_chunks` — AC-1 (wrong-dimension
-    embedding makes the insert fail; assert filename, `doc_type`, version and chunks unchanged)
+  - `test_replace_document_failure_keeps_previous_registry_row_and_chunks` — AC-1 (second chunk has
+    `chunk_text=None`, a `NOT NULL` violation raised at flush after the upsert, delete and first
+    insert ran; assert filename, `doc_type`, version, `ingested_at` and chunks unchanged), plus a
+    case with the failure injected in the delete step
+  - `test_replace_document_refreshes_ingested_at_and_registers_a_new_document` — first-time
+    registration succeeds (`ingested_at` supplied explicitly) and a replace refreshes it
   - `test_replace_document_waits_for_a_held_lock_on_the_registry_row` — AC-7, the proof: a second
     session holds the row via `SELECT … FOR UPDATE`; `replace_document` must still be blocked after
     a short wait and complete only after the lock is released
@@ -51,10 +58,7 @@ stack (`make up`).
       three old calls — **AC-1, AC-3, AC-4, AC-6**
 - [ ] 3.3 Extract `_ingest_keys` (skip `UnsupportedDocumentTypeError` and
       `UnrecognizedDocumentKeyError` with a warning, propagate everything else) and use it from
-      both `ingest_all` and `main`'s explicit-keys path — **AC-5, AC-8**
-- [ ] 3.0 (do before 3.2) `FakeVectorStore` in `tests/ingestion/test_ingest.py`: all-or-nothing
-      `replace_document` (a failure injected before commit leaves state unchanged). The fake-level
-      tests prove ingestion's control flow only; the real-database proof of AC-1 is in 2.3
+      both `ingest_all` and `main`'s explicit-keys path — **AC-5, AC-8, AC-9**
 - [ ] 3.4 Migrate the existing ingestion tests' keys to the convention: `documents/cv.pdf` →
       `documents/cv/cv.pdf` with expected `doc_type` `cv`, and the unsupported-extension tests
       `test_ingest_document_rejects_an_unsupported_file_type_without_persisting_anything`
@@ -65,9 +69,9 @@ stack (`make up`).
   - `test_doc_type_is_taken_from_the_type_folder` (parametrized over `cv`, `perfil_tecnico`,
     `intereses`) — AC-4
   - `test_key_with_unknown_folder_is_skipped_with_a_warning` and parametrized
-    `test_malformed_keys_are_skipped` (`documents/cv.pdf`, `documents/CV/x.pdf`,
-    `documents/cv/old/x.pdf`, `other/cv/x.pdf`): nothing downloaded, embedded or written,
-    warning names the key — AC-5
+    `test_malformed_keys_are_skipped` (every key AC-5 lists: `documents/cv.pdf`, `documents/CV/x.pdf`,
+    `documents/cv/old/x.pdf`, `documents/otros/x.pdf`, `documents/cv/`; plus `other/cv/x.pdf`):
+    nothing downloaded, embedded or written, warning names the key — AC-5
   - `test_ingest_all_continues_after_an_unrecognized_key` — AC-5
   - `test_unsupported_extension_is_skipped_on_both_the_prefix_and_explicit_paths` — AC-9
   - `test_main_skips_unrecognized_explicit_keys_and_exits_zero` — AC-5, AC-9 (calls `main([...])`
@@ -77,15 +81,20 @@ stack (`make up`).
   - `test_embedding_failure_writes_nothing` — AC-3
   - `test_zero_chunks_fails_and_keeps_the_previous_version` — AC-6
   - `test_reingesting_leaves_exactly_the_latest_chunks` (replaces today's reindex test) — AC-2
-  - `test_a_non_key_failure_aborts_the_run_and_earlier_documents_stay_complete` — AC-8 (through
-    `main([...])` with the same monkeypatching; a failing embedder makes the exception propagate
-    out of `main`, which is the non-zero exit; the earlier document's chunks are still in the fake)
+  - `test_a_non_key_failure_aborts_the_run_and_earlier_documents_stay_complete` — AC-8, parametrized
+    over a failing embedder, `replace_document` raising, and a zero-chunk document (through
+    `main([...])` with the same monkeypatching). The exception propagating out of `main` is the
+    accepted proxy for the non-zero process exit status; the earlier document's chunks are still in
+    the fake. Also asserts the zero-chunk error names the key — AC-6
 
 ## 4. Remove the old write path
 
 - [ ] 4.1 Remove `upsert_document`, `upsert_chunks` and `delete_by_document_id` from the Protocol,
       `PgVectorStoreProvider`, and all 4 fakes; delete or port their tests (the old
-      `delete_by_document_id` and `upsert_chunks` pgvector tests are superseded by 2.3) — **AC-2**
+      `delete_by_document_id` and `upsert_chunks` pgvector tests are superseded by 2.3). Port,
+      by name: `test_pgvector_provider.py::test_similarity_search_ranks_closer_vectors_first` and
+      `::test_similarity_search_respects_top_k` (seed through `replace_document`),
+      `test_factory.py::test_fake_vector_store_upsert_delete_and_similarity_search` — **AC-2**
 - [ ] 4.2 Add the single-deleter gate in `tests/architecture/` exactly as specified in `plan.md`
       ("Gates this change adds": allow-list, one deletion lexically inside
       `PgVectorStoreProvider.replace_document`, all listed call forms and `DELETE`/`TRUNCATE`
@@ -103,8 +112,9 @@ stack (`make up`).
 - [ ] 5.2 Update `README.md` (local-ingest example, `make ingest` example, the "Upload the profile
       documents under a `documents/` prefix" paragraph, the production `--prefix documents/`
       example) and the `Makefile` `ingest` comment: the `documents/<doc_type>/<file>` convention and
-      closed set, examples become `documents/cv/cv.pdf` and `documents/perfil_tecnico/profile.pdf`, skip-with-warning behavior, and the orphan limitation (moving a
-      file creates a new document; delete the old one by hand)
+      closed set, examples become `documents/cv/cv.pdf` and `documents/perfil_tecnico/profile.pdf`, skip-with-warning behavior,
+      the paragraph describing delete-then-insert reindexing and skipped extensions, and the orphan
+      limitation (moving a file creates a new document; delete the old one by hand)
 - [ ] 5.3 Update `Guía de configuración AWS` in the second brain with the same convention (via the
       second-brain skill; outside this repo and this PR)
 
@@ -119,7 +129,8 @@ stack (`make up`).
       plus the new tests, with **no** pgvector test skipped (the pgvector module skips silently when
       Postgres is unreachable and the repo has no CI, so this manual check is the gate for AC-1,
       AC-2 and AC-7)
-- [ ] 6.3 Run the linter/formatter the repo defines in `pyproject.toml` and `Makefile` and confirm clean
+- [ ] 6.3 No linter or formatter is configured in `pyproject.toml` or the `Makefile` today; there is
+      nothing to run here beyond the suite
 - [ ] 6.4 Smoke test: `make ingest ARGS="documents/cv/cv.pdf documents/cv.pdf"` ingests the first as
       `doc_type=cv` and warns on the second with exit 0
 - [ ] 6.5 Tick the ticket's acceptance criteria and close it
@@ -137,7 +148,7 @@ merge), every AC covered by a named test, suite green including the pgvector tes
 
 | AC | Task | Test that proves it |
 |---|---|---|
-| AC-1 | 2.2, 3.2 | `test_replace_document_failure_keeps_previous_registry_row_and_chunks`; `test_failed_replace_leaves_the_previous_document_intact` |
+| AC-1 | 2.2, 3.2 | `test_replace_document_failure_keeps_previous_registry_row_and_chunks` (database failure and delete-step failure cases); `test_failed_replace_leaves_the_previous_document_intact` |
 | AC-2 | 2.2, 4.1, 4.2 | `test_replace_document_twice_leaves_only_the_second_runs_chunks`; `test_replace_document_leaves_other_documents_untouched`; `test_reingesting_leaves_exactly_the_latest_chunks`; the single-deleter gate |
 | AC-3 | 3.2 | `test_embedding_failure_writes_nothing` |
 | AC-4 | 3.1, 3.2 | `test_doc_type_is_taken_from_the_type_folder` |

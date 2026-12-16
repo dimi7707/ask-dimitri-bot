@@ -45,20 +45,20 @@ Verified against `origin/main` (96326b1); symbols are cited by name because line
 
 ## Acceptance criteria
 
-- **AC-1** (invariant) — IF writing the new chunks of a document fails, THEN the system SHALL leave
-  that document's previous registry row (filename, `doc_type`, version) and previous chunks exactly
-  as they were before the run.
+- **AC-1** (invariant) — IF any step of replacing a document fails (registering it, removing its
+  previous chunks, or writing the new ones), THEN the system SHALL leave that document's previous
+  registry row (filename, `doc_type`, version, ingestion time) and previous chunks exactly as they
+  were before the run.
 - **AC-2** (invariant) — WHEN an ingestion of a document completes successfully, the system SHALL
-  leave it with exactly the chunks of that run (and, if runs overlap, of the run that commits last)
-  — no chunk from an earlier run, no duplicates. A failed run changes nothing (AC-1, AC-3, AC-6,
-  AC-8).
+  leave it with exactly the chunks of that run — no chunk from an earlier run, no duplicates.
+  Overlapping runs are governed by AC-7; a failed run changes nothing (AC-1, AC-3, AC-6, AC-8).
 - **AC-3** — IF computing any embedding for a document fails, THEN the system SHALL write nothing
   to the vector store for that document (registry row and chunks unchanged).
-- **AC-4** — WHEN a document with a supported extension (`.pdf`, `.docx`, `.pptx`) is ingested from a key of exactly the form `documents/<doc_type>/<file>`
+- **AC-4** (invariant) — WHEN a document with a supported extension (`.pdf`, `.docx`, `.pptx`) is ingested from a key of exactly the form `documents/<doc_type>/<file>`
   (three `/`-separated segments, lowercase `<doc_type>`) with `<doc_type>` in the closed set {`cv`,
   `perfil_tecnico`, `intereses`}, the system SHALL store that document with `doc_type` equal to
   `<doc_type>`.
-- **AC-5** — IF a key is not of that exact form or its `<doc_type>` is not in the closed set (e.g.
+- **AC-5** (invariant) — IF a key is not of that exact form or its `<doc_type>` is not in the closed set (e.g.
   `documents/cv.pdf`, `documents/CV/x.pdf`, `documents/cv/old/x.pdf`, `documents/otros/x.pdf`, `documents/cv/` with an
   empty file segment), THEN
   the system SHALL log a warning naming the key, ingest nothing for it (no download, no embedding,
@@ -98,16 +98,18 @@ Verified against `origin/main` (96326b1); symbols are cited by name because line
    limitation (Non-goals). A deletion-by-key ticket can follow.
 6. **Concurrent runs on the same document.** **Closed.** Serialized per document in the database
    (AC-7), so AC-2 holds without assuming a single operator.
-7. **Unsupported extension on explicit keys.** **Closed (decided at the review gate; confirm in the
-   PR).** Skip-with-warning on both paths (AC-9), matching what prefix mode does today, instead of
-   keeping the explicit-keys path as the one place that aborts.
+7. **Unsupported extension on explicit keys.** **Closed — confirmed by the requester.** Skip with a
+   warning on both paths (AC-9), matching what prefix mode does today, instead of keeping the
+   explicit-keys path as the one place that aborts. This changes user-visible CLI behavior the
+   ticket did not explicitly ask for (`make ingest ARGS="documents/cv/x.txt"` used to fail and now
+   exits 0 with a warning).
 
 ## Constraints from the repo's own rules
 
 - [`docs/specs/README.md`](../README.md) — spec workflow and EARS rules.
 - [`openspec/specs/document-ingestion/spec.md`](../../../openspec/specs/document-ingestion/spec.md) —
   the capability contract; its "Idempotent reindexing" and "Ingesting a supported document"
-  requirements are affected (see `plan.md`).
+  requirements, and the "Unsupported file type is rejected" scenario, are affected (see `plan.md`).
 - [`tests/architecture/test_integration_boundaries.py`](../../../tests/architecture/test_integration_boundaries.py)
   — integration layering rules.
 - No `CLAUDE.md`, `AGENTS.md`, `docs/architecture.md` or ADRs exist in this repo; the review leans on
