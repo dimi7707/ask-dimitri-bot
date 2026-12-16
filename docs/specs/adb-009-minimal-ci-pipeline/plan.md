@@ -78,7 +78,7 @@ from `addopts`, so local runs do not change. No `--cov-fail-under` (AC-6, Q10).
 
 `setup-uv` caches the uv download/venv cache keyed on `uv.lock`. The tiktoken/NLTK data the
 LlamaIndex tests download on first run is cached with `actions/cache@v4` (Q8); the exact directory
-is determined empirically in task 3.2 rather than guessed here. If it cannot be located reliably, the
+is determined empirically in task 4.1 rather than guessed here. If it cannot be located reliably, the
 fallback is to leave it uncached and record that in the PR — the job still passes, only slower.
 
 ## Affected layers
@@ -129,7 +129,7 @@ existing test runs.
   commit mechanical and small; land it early; branch owners rebase.
 - **Unpinned LocalStack `:3`** may change behavior between runs (Q7, matches compose by design). If
   it flakes, pin a minor version in both places in a follow-up.
-- **Tiktoken/NLTK cache path** is unknown until measured (task 3.2); worst case the job is slower.
+- **Tiktoken/NLTK cache path** is unknown until measured (task 4.1); worst case the job is slower.
 - **15-minute timeout** is a guess; if a cold run approaches it, raise it in a follow-up rather than
   retrying.
 - **The check is not required** on `main` until the owner enables branch protection (ticket,
