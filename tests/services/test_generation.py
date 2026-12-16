@@ -205,4 +205,6 @@ def test_classify_scope_keeps_the_in_scope_fallback_and_warning_for_a_non_blank_
         result = classify_scope(QUESTION, provider=_real_provider_returning(_blocks("MAYBE")))
 
     assert result is True
-    assert "MAYBE" in caplog.text
+    assert "unrecognized verdict" in caplog.text
+    assert "(5 characters)" in caplog.text
+    assert "MAYBE" not in caplog.text
