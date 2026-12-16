@@ -26,6 +26,19 @@ logger = logging.getLogger(__name__)
 DOCUMENT_ID_NAMESPACE = uuid.UUID("6f5a0c1e-9b3d-4f2a-8c7e-1d0b4a9f3e21")
 
 
+# Storage keys follow `documents/<doc_type>/<file>`; the folder is the document's semantic type.
+KEY_ROOT = "documents"
+DOC_TYPES = frozenset({"cv", "perfil_tecnico", "intereses"})
+
+
+class UnrecognizedDocumentKeyError(ValueError):
+    """The storage key does not follow `documents/<doc_type>/<file>` with a recognized doc_type."""
+
+
+class EmptyDocumentError(ValueError):
+    """The document produced no chunks; replacing the stored version with nothing would erase it."""
+
+
 @dataclass
 class IngestionResult:
     key: str
@@ -37,6 +50,22 @@ def document_id_for(key: str) -> str:
     return str(uuid.uuid5(DOCUMENT_ID_NAMESPACE, key))
 
 
+def doc_type_for(key: str) -> str:
+    """The semantic doc_type encoded in `key`, or UnrecognizedDocumentKeyError."""
+    parts = key.split("/")
+    if (
+        len(parts) != 3
+        or not all(parts)
+        or parts[2] in (".", "..")
+        or parts[0] != KEY_ROOT
+        or parts[1] not in DOC_TYPES
+    ):
+        raise UnrecognizedDocumentKeyError(
+            f"{key!r} does not match {KEY_ROOT}/<doc_type>/<file> with doc_type in {sorted(DOC_TYPES)}"
+        )
+    return parts[1]
+
+
 def ingest_document(
     key: str,
     *,
@@ -46,12 +75,18 @@ def ingest_document(
     vector_store,
     version: str | None = None,
 ) -> IngestionResult:
-    """Ingest a single stored object, replacing any chunks from a previous run.
+    """Ingest a single stored object, atomically replacing the document from a previous run.
 
-    Raises UnsupportedDocumentTypeError (before anything is persisted) for unsupported file types.
+    Raises, before anything is persisted: UnrecognizedDocumentKeyError for a key outside the
+    `documents/<doc_type>/<file>` convention (checked first, so nothing is downloaded),
+    UnsupportedDocumentTypeError for unsupported file types, and EmptyDocumentError when no chunks
+    come out. Embeddings are computed before the single write, so a provider failure touches no data.
     """
+    doc_type = doc_type_for(key)
     filename = Path(key).name
     chunks = _load_and_chunk(key, storage=storage, processor=processor)
+    if not chunks:
+        raise EmptyDocumentError(f"{key} produced no chunks; keeping the previous version, if any")
     embedded_chunks = [
         EmbeddedChunk(
             chunk_text=chunk.chunk_text,
@@ -63,15 +98,13 @@ def ingest_document(
     ]
 
     document_id = document_id_for(key)
-    vector_store.upsert_document(
+    vector_store.replace_document(
         document_id=document_id,
         filename=filename,
-        doc_type=Path(key).suffix.lower().lstrip("."),
+        doc_type=doc_type,
         version=version or _default_version(),
+        chunks=embedded_chunks,
     )
-    # Explicit delete-before-insert: reindexing must never leave chunks from the previous run.
-    vector_store.delete_by_document_id(document_id)
-    vector_store.upsert_chunks(document_id, embedded_chunks)
 
     return IngestionResult(key=key, document_id=document_id, chunks_ingested=len(embedded_chunks))
 
@@ -85,9 +118,24 @@ def ingest_all(
     prefix: str = "",
     version: str | None = None,
 ) -> list[IngestionResult]:
-    """Ingest every supported object under `prefix`, skipping unsupported file types."""
+    """Ingest every supported object under `prefix`, skipping keys outside the convention and unsupported types."""
+    return _ingest_keys(
+        storage.list(prefix=prefix),
+        storage=storage,
+        processor=processor,
+        embedder=embedder,
+        vector_store=vector_store,
+        version=version,
+    )
+
+
+def _ingest_keys(keys, *, storage, processor, embedder, vector_store, version: str | None) -> list[IngestionResult]:
+    """Ingest `keys` in order; a key that cannot be ingested by its shape or type is skipped with a warning.
+
+    Any other failure propagates and stops the run: documents ingested before it are already complete.
+    """
     results = []
-    for key in storage.list(prefix=prefix):
+    for key in keys:
         try:
             results.append(
                 ingest_document(
@@ -99,7 +147,7 @@ def ingest_all(
                     version=version,
                 )
             )
-        except UnsupportedDocumentTypeError as exc:
+        except (UnsupportedDocumentTypeError, UnrecognizedDocumentKeyError) as exc:
             logger.warning("Skipping %s: %s", key, exc)
     return results
 
@@ -132,7 +180,7 @@ def main(argv: list[str] | None = None) -> int:
     }
 
     if args.keys:
-        results = [ingest_document(key, version=args.version, **providers) for key in args.keys]
+        results = _ingest_keys(args.keys, version=args.version, **providers)
     else:
         results = ingest_all(prefix=args.prefix, version=args.version, **providers)
 

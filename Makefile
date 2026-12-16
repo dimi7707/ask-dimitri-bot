@@ -31,7 +31,7 @@ migrate:
 
 ## Run the standalone ingestion script against the local stack (reads .env).
 ## Ingests every supported document in the bucket, or specific keys:
-##   make ingest ARGS="documents/cv.pdf documents/profile.pdf"
+##   make ingest ARGS="documents/cv/cv.pdf documents/perfil_tecnico/profile.pdf"
 ingest:
 	uv run python -m ingestion.ingest $(ARGS)
 

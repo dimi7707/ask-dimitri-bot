@@ -21,10 +21,13 @@ class RetrievedChunk:
 class VectorStoreProvider(Protocol):
     """Document/chunk persistence + similarity search — implemented by pgvector today."""
 
-    def upsert_document(self, document_id: str, filename: str, doc_type: str, version: str) -> None: ...
+    def replace_document(
+        self, document_id: str, filename: str, doc_type: str, version: str, chunks: list[EmbeddedChunk]
+    ) -> None:
+        """Atomically make `chunks` the document's only chunks, registering or updating its row.
 
-    def upsert_chunks(self, document_id: str, chunks: list[EmbeddedChunk]) -> None: ...
-
-    def delete_by_document_id(self, document_id: str) -> None: ...
+        Either the new version is stored completely or the previous one is left untouched.
+        """
+        ...
 
     def similarity_search(self, query_embedding: list[float], top_k: int) -> list[RetrievedChunk]: ...

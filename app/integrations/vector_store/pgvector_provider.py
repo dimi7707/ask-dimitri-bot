@@ -1,7 +1,9 @@
 import uuid
 from contextlib import contextmanager
+from datetime import UTC, datetime
 
 from sqlalchemy import create_engine, delete, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from sqlmodel import Session
@@ -42,40 +44,50 @@ class PgVectorStoreProvider:
         with Session(self._engine) as session:
             yield session
 
-    def upsert_document(self, document_id: str, filename: str, doc_type: str, version: str) -> None:
-        document_uuid = uuid.UUID(document_id)
-        with self._session() as session:
-            document = session.get(Document, document_uuid)
-            if document is None:
-                document = Document(id=document_uuid, filename=filename, doc_type=doc_type, version=version)
-            else:
-                document.filename = filename
-                document.doc_type = doc_type
-                document.version = version
-            session.add(document)
-            session.commit()
+    def replace_document(
+        self, document_id: str, filename: str, doc_type: str, version: str, chunks: list[EmbeddedChunk]
+    ) -> None:
+        """Register the document and replace its chunks in one transaction.
 
-    def upsert_chunks(self, document_id: str, chunks: list[EmbeddedChunk]) -> None:
+        The registry upsert goes first on purpose: it takes the row lock on `documents.id` and holds
+        it until commit, so a concurrent replacement of the same document waits here instead of
+        interleaving its delete and insert with ours. Any failure rolls the whole transaction back,
+        leaving the previous registry row and chunks exactly as they were.
+        """
         document_uuid = uuid.UUID(document_id)
+        ingested_at = datetime.now(UTC)
         with self._session() as session:
-            session.exec(delete(DocumentChunk).where(DocumentChunk.document_id == document_uuid))
-            for chunk in chunks:
-                session.add(
-                    DocumentChunk(
-                        document_id=document_uuid,
-                        chunk_text=chunk.chunk_text,
-                        embedding=chunk.embedding,
-                        chunk_index=chunk.chunk_index,
-                        metadata_=chunk.metadata,
+            try:
+                registry_row = {
+                    "id": document_uuid,
+                    "filename": filename,
+                    "doc_type": doc_type,
+                    "version": version,
+                    "ingested_at": ingested_at,
+                }
+                session.exec(
+                    pg_insert(Document)
+                    .values(**registry_row)
+                    .on_conflict_do_update(
+                        index_elements=[Document.id],
+                        set_={key: value for key, value in registry_row.items() if key != "id"},
                     )
                 )
-            session.commit()
-
-    def delete_by_document_id(self, document_id: str) -> None:
-        document_uuid = uuid.UUID(document_id)
-        with self._session() as session:
-            session.exec(delete(DocumentChunk).where(DocumentChunk.document_id == document_uuid))
-            session.commit()
+                session.exec(delete(DocumentChunk).where(DocumentChunk.document_id == document_uuid))
+                for chunk in chunks:
+                    session.add(
+                        DocumentChunk(
+                            document_id=document_uuid,
+                            chunk_text=chunk.chunk_text,
+                            embedding=chunk.embedding,
+                            chunk_index=chunk.chunk_index,
+                            metadata_=chunk.metadata,
+                        )
+                    )
+                session.commit()
+            except BaseException:
+                session.rollback()
+                raise
 
     def similarity_search(self, query_embedding: list[float], top_k: int) -> list[RetrievedChunk]:
         distance = DocumentChunk.embedding.cosine_distance(query_embedding)
