@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Implemented |
+| **Status** | Accepted |
 | **Ticket** | [ticket.md](./ticket.md) (adb-009) |
 | **Type** | chore (delivery safety net) |
 | **Related** | n/a (protects every in-flight ticket; touches no `app/` code) |
