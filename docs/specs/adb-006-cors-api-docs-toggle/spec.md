@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Proposed |
+| **Status** | Implemented |
 | **Ticket** | [ticket.md](./ticket.md) (adb-006) |
 | **Type** | feature (browser access) + hardening (docs exposure) |
 | **Related** | adb-004 (error handling, also touches `app/main.py`), adb-011 (touches `app/main.py`); roadmap items C5, M5, M6; AWS-7 (API Gateway) |
