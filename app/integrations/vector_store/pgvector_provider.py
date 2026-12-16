@@ -1,7 +1,9 @@
 import uuid
 from contextlib import contextmanager
+from datetime import datetime, timezone
 
 from sqlalchemy import create_engine, delete, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import OperationalError, TimeoutError as PoolTimeoutError
 from sqlmodel import Session
 
@@ -40,6 +42,51 @@ class PgVectorStoreProvider:
     def _session(self):
         with Session(self._engine) as session:
             yield session
+
+    def replace_document(
+        self, document_id: str, filename: str, doc_type: str, version: str, chunks: list[EmbeddedChunk]
+    ) -> None:
+        """Register the document and replace its chunks in one transaction.
+
+        The registry upsert goes first on purpose: it takes the row lock on `documents.id` and holds
+        it until commit, so a concurrent replacement of the same document waits here instead of
+        interleaving its delete and insert with ours. Any failure rolls the whole transaction back,
+        leaving the previous registry row and chunks exactly as they were.
+        """
+        document_uuid = uuid.UUID(document_id)
+        ingested_at = datetime.now(timezone.utc)
+        with self._session() as session:
+            try:
+                registry_row = {
+                    "id": document_uuid,
+                    "filename": filename,
+                    "doc_type": doc_type,
+                    "version": version,
+                    "ingested_at": ingested_at,
+                }
+                session.exec(
+                    pg_insert(Document)
+                    .values(**registry_row)
+                    .on_conflict_do_update(
+                        index_elements=[Document.id],
+                        set_={key: value for key, value in registry_row.items() if key != "id"},
+                    )
+                )
+                session.exec(delete(DocumentChunk).where(DocumentChunk.document_id == document_uuid))
+                for chunk in chunks:
+                    session.add(
+                        DocumentChunk(
+                            document_id=document_uuid,
+                            chunk_text=chunk.chunk_text,
+                            embedding=chunk.embedding,
+                            chunk_index=chunk.chunk_index,
+                            metadata_=chunk.metadata,
+                        )
+                    )
+                session.commit()
+            except BaseException:
+                session.rollback()
+                raise
 
     def upsert_document(self, document_id: str, filename: str, doc_type: str, version: str) -> None:
         document_uuid = uuid.UUID(document_id)

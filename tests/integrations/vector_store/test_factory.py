@@ -10,6 +10,12 @@ class FakeVectorStoreProvider:
         self._documents: dict[str, dict] = {}
         self._chunks_by_document: dict[str, list[EmbeddedChunk]] = {}
 
+    def replace_document(
+        self, document_id: str, filename: str, doc_type: str, version: str, chunks: list[EmbeddedChunk]
+    ) -> None:
+        self._documents[document_id] = {"filename": filename, "doc_type": doc_type, "version": version}
+        self._chunks_by_document[document_id] = list(chunks)
+
     def upsert_document(self, document_id: str, filename: str, doc_type: str, version: str) -> None:
         self._documents[document_id] = {"filename": filename, "doc_type": doc_type, "version": version}
 

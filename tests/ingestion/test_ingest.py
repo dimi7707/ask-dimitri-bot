@@ -56,6 +56,12 @@ class FakeVectorStore:
         self.documents: dict[str, dict] = {}
         self.chunks: list[tuple[str, object]] = []
 
+    def replace_document(self, document_id: str, filename: str, doc_type: str, version: str, chunks: list) -> None:
+        """All-or-nothing, like the real store: the previous state survives anything that fails here."""
+        self.documents[document_id] = {"filename": filename, "doc_type": doc_type, "version": version}
+        self.chunks = [row for row in self.chunks if row[0] != document_id]
+        self.chunks.extend((document_id, chunk) for chunk in chunks)
+
     def upsert_document(self, document_id: str, filename: str, doc_type: str, version: str) -> None:
         self.documents[document_id] = {"filename": filename, "doc_type": doc_type, "version": version}
 
