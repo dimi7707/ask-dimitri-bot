@@ -32,6 +32,7 @@ Visible only on the AWS bill, after the fact.
 - A panel or endpoint to view, change or reset the counter. Editing the row by SQL is the
   supported way to change the cap; nothing in the application writes it.
 - An audit trail of changes to the cap (annex: accepted for the MVP).
+- Making `Retry-After` readable by browser scripts (OQ-3): no CORS change.
 - Mapping Bedrock errors to 429/503 (adb-004): this 429 is the product's own, and its body differs
   from adb-004's on purpose.
 
@@ -96,7 +97,7 @@ Not open: the ticket (and its annex) already settled these; the plan builds on t
 
 Raised by the blindspot pass. No plan is written while any is open.
 
-### OQ-1 — What value does the migration put in the cap row, and does the row exist at all? — **Open**
+### OQ-1 — What value does the migration put in the cap row, and does the row exist at all? — **Closed**
 
 The annex says the migration seeds the row and `DAILY_QUESTION_LIMIT` is the fallback. But the
 migration runs from outside the Lambda (AWS-3), so it has no reliable access to that env var: if it
@@ -106,13 +107,23 @@ production cap is decided by accident. The other shape is no seed at all (row ab
 AC-9), at the price that changing the cap becomes an `INSERT … ON CONFLICT` rather than a plain
 `UPDATE`.
 
-### OQ-2 — Do the per-day counter rows ever get deleted? — **Open**
+**Decision: the migration inserts the literal `50`.** Deterministic whoever runs `alembic`;
+`DAILY_QUESTION_LIMIT` is the fallback only when the row is absent (AC-9), and its default is also
+50. The two numbers can drift; the plan pins them with a test. *Rejected:* no seed (a plain
+`UPDATE` is the whole point of the annex); the migration reading the env var (result depends on
+the caller's shell).
+
+### OQ-2 — Do the per-day counter rows ever get deleted? — **Closed**
 
 One row per calendar day grows forever. At one row a day the volume is negligible (~365 a year), but
 the choice decides whether the table is also the bot's usage history (useful for calibrating the
 cap) or something a future cleanup job must handle.
 
-### OQ-3 — Can the browser frontend read `Retry-After`? — **Open**
+**Decision: keep them.** No deletion, no cleanup job; the table doubles as usage history for
+calibrating the cap. *Rejected:* pruning after N days — needs a job or opportunistic deletes and
+discards the calibration data.
+
+### OQ-3 — Can the browser frontend read `Retry-After`? — **Closed**
 
 The ticket says clients detect the 429 and read `Retry-After`. A cross-origin browser script can
 read only the CORS-safelisted response headers; `Retry-After` is not one, and the CORS middleware
@@ -120,13 +131,22 @@ read only the CORS-safelisted response headers; `Retry-After` is not one, and th
 body, so nothing breaks, but the header the ticket promises would be invisible to it. Exposing it
 touches `create_app` and a CORS test, which the ticket did not list.
 
-### OQ-4 — Does the counter get its own database pool? — **Open**
+**Decision: out of scope.** The 429 sends `Retry-After` (AC-3) for any client that can read it; the
+browser frontend relies on the status and the `answer` body, which it can read. CORS (adb-006) is
+not touched. A later ticket can add `expose_headers` if the frontend wants a countdown.
+
+### OQ-4 — Does the counter get its own database pool? — **Closed**
 
 A new provider domain is its own cached provider with its own SQLAlchemy engine (the repo's rule:
 one provider, one resource, one `close()`). Under Lambda's `pool_size=1` that doubles the
 connections each warm container holds against Aurora's `max_connections` (the vector store's pool
 plus the counter's). Sharing the vector store's engine would avoid it but would couple two
 provider domains.
+
+**Decision: its own provider, engine and pool, sized like the vector store's** (`DB_POOL_SIZE`,
+`DB_MAX_OVERFLOW`). The cost is one extra connection per warm container, recorded as a risk in
+`plan.md`. *Rejected:* sharing the vector store's engine — couples two provider domains and breaks
+"one provider, one resource, one `close()`".
 
 ## Constraints from the repo's own rules
 
