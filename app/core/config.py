@@ -1,7 +1,29 @@
+import re
 from functools import lru_cache
+from typing import Annotated
 
-from pydantic import Field
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic import Field, field_validator
+from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+# An origin exactly as a browser sends it: lowercase scheme, dot-separated labels of lowercase
+# letters, digits and inner hyphens, and an optional port with no leading zero. `fullmatch`, because
+# `$` would let a trailing newline through. The port ceiling and the scheme defaults are checked
+# separately in `_check_origin`, where they read as rules rather than as regex.
+_ORIGIN = re.compile(
+    r"(?P<scheme>https?)://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*"
+    r"(:(?P<port>[1-9][0-9]{0,4}))?"
+)
+_DEFAULT_PORTS = {"http": "80", "https": "443"}
+
+
+def _check_origin(origin: str) -> str:
+    match = _ORIGIN.fullmatch(origin)
+    if match is None:
+        raise ValueError(f"{origin!r} is not an origin a browser can send (scheme://host[:port])")
+    port = match.group("port")
+    if port is not None and (int(port) > 65535 or port == _DEFAULT_PORTS[match.group("scheme")]):
+        raise ValueError(f"{origin!r} has a port a browser never sends (above 65535 or the scheme default)")
+    return origin
 
 
 class Settings(BaseSettings):
@@ -52,10 +74,30 @@ class Settings(BaseSettings):
     db_pool_size: int = Field(default=1, ge=1)
     db_max_overflow: int = Field(default=2, ge=0)
 
+    # API exposure. CORS is an explicit allowlist, empty (= no CORS middleware) by default; the value
+    # is a comma-separated list, so NoDecode stops pydantic-settings from JSON-decoding it first. `*`
+    # is rejected on purpose: no credentials are involved, but the service is meant to name its
+    # callers. The interactive docs are off unless an operator opts in, because behind the API
+    # Gateway proxy they would be public.
+    cors_allowed_origins: Annotated[list[str], NoDecode] = []
+    enable_api_docs: bool = False
+
     # Object storage (S3 in prod, LocalStack locally via s3_endpoint_url).
     aws_region: str = "us-east-1"
     s3_bucket_name: str = "askdimitri-documents"
     s3_endpoint_url: str | None = None
+
+    @field_validator("cors_allowed_origins", mode="before")
+    @classmethod
+    def _split_origins(cls, value: object) -> object:
+        if isinstance(value, str):
+            return [entry.strip() for entry in value.split(",") if entry.strip()]
+        return value
+
+    @field_validator("cors_allowed_origins", mode="after")
+    @classmethod
+    def _validate_origins(cls, origins: list[str]) -> list[str]:
+        return [_check_origin(origin) for origin in origins]
 
 
 @lru_cache

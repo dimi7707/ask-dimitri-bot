@@ -92,7 +92,8 @@ unset default is "off": if AWS-7 forgets the variable, production is safe.
 | Layer | File | Change |
 |---|---|---|
 | Config | `app/core/config.py` | `cors_allowed_origins` (NoDecode CSV, validators), `enable_api_docs` |
-| App wiring | `app/main.py` | `create_app(settings)`; conditional `CORSMiddleware`; docs URLs; module `app`/`handler` kept |
+| App wiring | `app/main.py` | `create_app(settings)` (keeps adb-011's `lifespan`, adb-004's `register_exception_handlers`, `Mangum(app, lifespan="off")`); conditional catch-all + `CORSMiddleware`; docs URLs; module `app`/`handler` kept |
+| API errors | `app/api/errors.py` | Public `catch_unhandled` middleware function reusing `_handle_unexpected` |
 | Env template | `.env.example` | `ENABLE_API_DOCS=true`, `CORS_ALLOWED_ORIGINS=http://localhost:4321` |
 | Docs | `README.md` | Two rows in the configuration reference; note that CORS is handled by the app, not API Gateway (step 6); `CORS_ALLOWED_ORIGINS` added to the Lambda environment list (step 5) with "leave `ENABLE_API_DOCS` unset"; line 119 notes that `/docs` needs `ENABLE_API_DOCS=true` |
 | Tests | `tests/conftest.py` (new, autouse env isolation), `tests/core/test_config.py`, `tests/api/test_cors.py`, `tests/api/test_docs_toggle.py` | New (the docs test file also holds the production-wiring subprocess test) |
@@ -130,14 +131,17 @@ unaffected: no new package imports are introduced.
   error surfaces in CloudWatch, not to a caller. Accepted.
 - **Unhandled `500` and CORS (AC-14).** Starlette emits it from `ServerErrorMiddleware`, outside
   `CORSMiddleware`. `create_app` therefore adds, only when CORS is on and *before* the CORS middleware
-  (so it sits inside it), a small catch-all `@app.middleware("http")` that catches `Exception`, logs it
-  with `logging.getLogger(__name__).exception`, and returns `PlainTextResponse("Internal Server Error",
-  500)`, which CORS then decorates. Status and body match today's. It catches only what no handler
-  took, so any `exception_handler` adb-004 registers (which runs in `ExceptionMiddleware`, inside
-  everything) is unaffected and also gets CORS headers. With CORS off nothing is added (AC-1, AC-12).
+  (so it sits inside it), a small catch-all `@app.middleware("http")` that catches `Exception` and answers with
+  adb-004's own `_handle_unexpected` (logged, `{"detail": "Internal server error."}`, `500`), which
+  CORS then decorates. adb-004 is merged: `app/api/errors.py` already registers
+  `add_exception_handler(Exception, …)`, which Starlette serves from the outer `ServerErrorMiddleware`
+  (outside CORS, and it re-raises). The new middleware reuses that handler through a public
+  `app.api.errors.catch_unhandled` function so status, body and log line are defined once; with CORS
+  on it intercepts first, so the outer handler is never reached and the traceback is logged once. The
+  specific handlers (429/503, 422, `HTTPException`) run in `ExceptionMiddleware`, inside everything,
+  and are unaffected. With CORS off nothing is added (AC-1, AC-12).
   *Rejected:* `@app.exception_handler(Exception)` — Starlette registers it on the outer
-  `ServerErrorMiddleware`, so it would still be outside CORS. *Coordination:* adb-004 must not add its
-  own catch-all `Exception` middleware; its handlers go through `exception_handler` for specific types.
+  `ServerErrorMiddleware`, so it would still be outside CORS. *Rejected:* a second, separate 500 body in `main.py` — it would duplicate adb-004's contract.
 - **Shape-only validation** accepts well-formed but wrong origins (`https://typo.com`). Accepted; only
   the operator knows the real domain.
 - **Shared `app.main` with adb-004 and adb-011.** The ticket asks for serial work. Keeping edits

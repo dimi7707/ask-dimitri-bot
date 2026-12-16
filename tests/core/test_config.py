@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import pytest
 from pydantic import ValidationError
 
@@ -92,6 +94,111 @@ def test_settings_rejects_values_that_remove_the_bedrock_ceiling(monkeypatch, va
 
     with pytest.raises(ValidationError):
         Settings(_env_file=None)
+
+
+# --- API exposure: CORS origins and the docs switch (adb-006) -----------------------------------
+
+REJECTED_ORIGINS = [
+    "*",
+    "https://a.com,*",
+    "site.com",
+    "https://a.com/",
+    "https://a.com/x",
+    "ftp://a.com",
+    "https://a.com?x=1",
+    "https://user@a.com",
+    "https://A.COM",
+    "https://a.com:abc",
+    "https://a.com:443",
+    "http://a.com:80",
+    "https://a.com:70000",
+    "https://a.com:08080",
+    "https://a.com:65536",
+    "https://a.com:0",
+    "http://[::1]:4321",
+    "https://-",
+    "http://.",
+    "https://a..b",
+    "https://-a.com",
+]
+
+
+def test_cors_and_docs_defaults_are_off():
+    settings = Settings(_env_file=None)
+
+    assert settings.cors_allowed_origins == []
+    assert settings.enable_api_docs is False
+
+
+def test_cors_origins_parsed_from_env_csv(monkeypatch):
+    monkeypatch.setenv("CORS_ALLOWED_ORIGINS", "https://a.com, http://localhost:4321")
+
+    settings = Settings(_env_file=None)
+
+    assert settings.cors_allowed_origins == ["https://a.com", "http://localhost:4321"]
+
+
+def test_cors_origins_ignore_empty_entries(monkeypatch):
+    monkeypatch.setenv("CORS_ALLOWED_ORIGINS", "https://a.com,,http://localhost:4321,")
+    assert Settings(_env_file=None).cors_allowed_origins == ["https://a.com", "http://localhost:4321"]
+
+    for blank in ("", " , "):
+        monkeypatch.setenv("CORS_ALLOWED_ORIGINS", blank)
+        assert Settings(_env_file=None).cors_allowed_origins == []
+
+
+@pytest.mark.parametrize("value", REJECTED_ORIGINS)
+def test_cors_origins_reject_wildcard_and_unmatchable(monkeypatch, value):
+    monkeypatch.setenv("CORS_ALLOWED_ORIGINS", value)
+
+    with pytest.raises(ValidationError, match="cors_allowed_origins"):
+        Settings(_env_file=None)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "http://localhost:4321",
+        "https://a.com",
+        "https://a.com:8443",
+        "http://127.0.0.1:3000",
+        "http://a.com:1",
+        "http://a.com:65535",
+    ],
+)
+def test_cors_origins_accept_valid_origins(monkeypatch, value):
+    monkeypatch.setenv("CORS_ALLOWED_ORIGINS", value)
+
+    assert Settings(_env_file=None).cors_allowed_origins == [value]
+
+
+def test_cors_origins_validate_a_list_passed_directly():
+    with pytest.raises(ValidationError, match="cors_allowed_origins"):
+        Settings(_env_file=None, cors_allowed_origins=["https://a.com/"])
+
+
+def test_enable_api_docs_reads_env_bool(monkeypatch):
+    monkeypatch.setenv("ENABLE_API_DOCS", "true")
+
+    assert Settings(_env_file=None).enable_api_docs is True
+
+
+@pytest.mark.parametrize("value", ["", "maybe"])
+def test_enable_api_docs_rejects_invalid_value(monkeypatch, value):
+    monkeypatch.setenv("ENABLE_API_DOCS", value)
+
+    with pytest.raises(ValidationError, match="enable_api_docs"):
+        Settings(_env_file=None)
+
+
+def test_env_example_loads_and_enables_docs_and_the_local_astro_origin():
+    """The template is copied to `.env` by every developer, so it must always be a valid configuration."""
+    template = Path(__file__).resolve().parents[2] / ".env.example"
+
+    settings = Settings(_env_file=template)
+
+    assert settings.enable_api_docs is True
+    assert settings.cors_allowed_origins == ["http://localhost:4321"]
 
 
 def test_log_level_defaults_to_info_and_reads_env(monkeypatch):
