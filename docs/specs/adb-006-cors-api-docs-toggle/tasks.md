@@ -94,7 +94,7 @@ factory, then docs and templates.
       - `test_simple_requests_from_allowed_origin_carry_allow_origin` — `GET /health`, a
         successful `POST /chat`, and a `POST /chat` that yields a handled `422` (**AC-6**)
       - `test_unhandled_exception_returns_500_with_cors_headers` — a route added to the test app
-        raises; from an allowed origin the response is `500`, body `Internal Server Error`, ACAO equals
+        raises; from an allowed origin the response is `500`, body `{"detail": INTERNAL_ERROR_DETAIL}`, ACAO equals
         the origin; with CORS off the app adds no middleware (**AC-14**, **AC-12**)
       - `test_multiple_origins_each_allowed_and_others_not` — two configured origins, each echoed
         back individually (**AC-2**, **AC-3**)

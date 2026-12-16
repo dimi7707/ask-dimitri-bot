@@ -88,8 +88,8 @@ The real origin of the page is not known yet, so it must be configuration, not c
   body. (With CORS configured, preflight `OPTIONS` requests are answered by the CORS layer on every
   path as AC-2, AC-3 and AC-5 describe, and responses gain headers as AC-6 and AC-14 describe.)
 - **AC-14** — WHERE `CORS_ALLOWED_ORIGINS` is non-empty, WHEN a request from an allowed origin
-  raises an unhandled exception, the system SHALL respond `500` with the same plain-text body as
-  today (`Internal Server Error`) and `Access-Control-Allow-Origin` equal to that origin, so the
+  raises an unhandled exception, the system SHALL respond `500` with the same body it has without CORS (adb-004's
+  `{"detail": "Internal server error."}`) and `Access-Control-Allow-Origin` equal to that origin, so the
   browser can read the failure instead of reporting an opaque CORS error (OQ-5).
 - **AC-13** — IF `ENABLE_API_DOCS` is set to a value that is not one of the accepted boolean forms
   (case-insensitive `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off`, `t`/`f`, `y`/`n`; for example
@@ -137,7 +137,7 @@ A `422` from validation and a handled exception pass through the CORS middleware
 `500` is emitted by Starlette's outermost error middleware, outside it, so a browser sees an opaque
 CORS failure instead of the error.
 
-**Decision:** First left to adb-004; **reversed on 2026-12-15 at the requester's direction** (relayed
+**Decision:** First left to adb-004 (whose merged code, `app/api/errors.py`, also hands this case to adb-006); **reversed on 2026-12-15 at the requester's direction** (relayed
 from the adb-004 session): adb-006 owns the CORS headers on an unhandled `500` (AC-14). adb-004 keeps
 error-to-status mapping and response bodies; this spec changes neither the status nor the body of the
 `500`.
