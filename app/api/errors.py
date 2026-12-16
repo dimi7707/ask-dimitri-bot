@@ -6,7 +6,9 @@ layer knows only the SDK-free errors in `app.integrations.errors`; providers do 
 
 The catch-all `Exception` handler is served by Starlette's `ServerErrorMiddleware`: it sends this
 response and then re-raises, so the server logs the traceback a second time, and the response carries
-no CORS headers because that middleware sits outside any CORS middleware (adb-006 owns that case).
+no CORS headers because that middleware sits outside any CORS middleware. That is the behavior while
+CORS is off. With CORS on, `catch_unhandled` (below) answers first from inside the CORS middleware, with
+this same handler, so the response carries the CORS headers and the traceback is logged once (adb-006).
 `HTTPException` and request-validation errors are served by an inner handler first and keep their
 current responses.
 """

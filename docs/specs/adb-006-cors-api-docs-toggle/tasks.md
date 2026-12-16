@@ -8,7 +8,8 @@ factory, then docs and templates.
 
 - [x] 1.1 Run the full suite (`make test`) and record the passing/skipped count to compare against —
       **285 passed, 8 skipped**, recorded 2026-12-16 on `main` at `ec66102` (adb-004, adb-007, adb-011
-      already merged).
+      already merged). After merging adb-005 (`96326b1`) the suite is 395 passed, 8 skipped; the
+      difference is adb-005's tests plus this change's.
 - [x] 1.2 Reproduce both gaps against the current code, and record what you saw: `GET /docs`,
       `/redoc` and `/openapi.json` return `200` with no setting, and a preflight
       `OPTIONS /chat` with `Origin: http://localhost:4321` returns no `Access-Control-*` header
@@ -125,7 +126,7 @@ factory, then docs and templates.
 - [x] 6.3 (done through `TestClient` on `create_app(Settings(_env_file=".env.example"))`, not a browser: `/docs` → 200, preflight from `http://localhost:4321` → the CORS headers; with no configuration `/docs` → 404 and the preflight → 405.) Run the app locally with `.env.example` and confirm `/docs` loads in a browser and a
       preflight from `http://localhost:4321` succeeds; then with the variables unset, `/docs`
       is `404`.
-- [ ] 6.4 Tick the ticket's acceptance criteria in the second brain and close it. Flag AWS-7 that
+- [ ] 6.4 (out-of-repo follow-up, done after the implementation PR merges) Tick the ticket's acceptance criteria in the second brain and close it. Flag AWS-7 that
       it owns `CORS_ALLOWED_ORIGINS` on the Lambda.
 
 ---
