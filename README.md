@@ -125,23 +125,33 @@ extension and create the `documents` / `document_chunks` tables.
 
 ### 3. Ingest documents
 
-Upload the source documents (`.pdf`, `.docx`, `.pptx`) into the LocalStack bucket, then ingest:
+Upload the source documents (`.pdf`, `.docx`, `.pptx`) into the LocalStack bucket, then ingest.
+Keys must follow `documents/<doc_type>/<file>`, where `<doc_type>` is one of `cv`, `perfil_tecnico`
+or `intereses` — the folder becomes the document's `doc_type`:
 
 ```bash
 # Upload (AWS CLI pointed at LocalStack)
-aws --endpoint-url http://localhost:45660 s3 cp ./cv.pdf s3://askdimitri-documents/documents/cv.pdf
+aws --endpoint-url http://localhost:45660 s3 cp ./cv.pdf s3://askdimitri-documents/documents/cv/cv.pdf
 
 # Ingest everything in the bucket...
 make ingest
 
 # ...or specific keys
-make ingest ARGS="documents/cv.pdf documents/profile.pdf"
+make ingest ARGS="documents/cv/cv.pdf documents/perfil_tecnico/profile.pdf"
 ```
 
 Ingestion downloads each object, chunks it with LlamaIndex, embeds each chunk with Titan V2, and
-upserts into pgvector. The `document_id` is derived deterministically from the storage key, and
-prior chunks are deleted before the new ones are inserted — so re-ingesting the same key is a
-reindex, never a duplicate. Unsupported extensions are skipped with a warning and persist nothing.
+writes it to pgvector. The `document_id` is derived deterministically from the storage key, and each
+document is replaced in a single transaction (registry row and chunks together): re-ingesting the
+same key leaves exactly the chunks of the latest run, and if anything fails the previous version
+stays intact. A document that yields no chunks fails instead of erasing the stored version.
+
+Keys outside the convention (`documents/cv.pdf`, an unknown folder, deeper nesting, wrong case) and
+unsupported extensions are skipped with a warning, and the rest of the batch continues. Any other
+failure stops the run with a non-zero exit; documents ingested before it are complete.
+
+Moving a file to another type folder creates a *new* document (the id derives from the full key) and
+leaves the old one in retrieval — delete the old document by hand.
 
 ### 4. Ask a question
 
@@ -282,8 +292,8 @@ Access is per-region, so this must be repeated in every region the Lambda runs i
 ### 3. S3 bucket
 
 Create a private bucket (e.g. `askdimitri-documents`) with public access **blocked** and default
-encryption on. Upload the profile documents under a `documents/` prefix. This is the same layout
-`make ingest` expects locally.
+encryption on. Upload the profile documents as `documents/<doc_type>/<file>` (`cv`, `perfil_tecnico` or
+`intereses`). This is the same layout `make ingest` expects locally.
 
 ### 4. ECR repository and image
 
