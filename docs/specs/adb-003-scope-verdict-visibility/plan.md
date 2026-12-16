@@ -79,6 +79,8 @@ so AC-3/AC-4's guard and AC-5's return value can never disagree about which bran
 
 ### The log message carries the original `verdict`, not `normalized_verdict`
 
+*(Superseded by adb-005: the message now carries only the verdict's length. The reasoning below describes what adb-003 first shipped.)*
+
 AC-3 says "that raw verdict string" — read as the literal provider output, not the
 stripped/uppercased value used for comparison. Logging the original preserves exactly what the
 model returned (trailing whitespace, casing, stray punctuation), which is the detail that would

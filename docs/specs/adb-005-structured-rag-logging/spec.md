@@ -63,7 +63,9 @@ Verified against `main` (3440d2f):
   `app.*` loggers) on the `/chat` path SHALL contain the text of the question, the text of any
   retrieved chunk, or any text produced by the model. WHEN the scope classifier's answer is not
   recognized, the existing warning SHALL record only that fact and the answer's length in
-  characters, never the answer. Records from third-party loggers are outside this guarantee; they
+  characters, never the answer. Records logged with `exc_info` by adb-004's provider-failure
+  handlers are excluded: they carry the exception text as the SDK or provider wrote it, which this
+  spec does not filter (adb-004 AC-5 accepts the same). Records from third-party loggers are outside this guarantee; they
   are held at WARNING or above by AC-8's root level, not enforced here.
 - **AC-6** *(invariant)* — All application log records emitted by route, dependency and service
   code while handling one HTTP request (any route, including `/health`) SHALL carry the same

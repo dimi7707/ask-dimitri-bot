@@ -30,6 +30,19 @@ ALLOWED_LOG_CALL_SITES = {
 }
 
 
+def _is_logger_expression(node: ast.expr) -> bool:
+    if isinstance(node, ast.Name):
+        return node.id.lstrip("_") in LOGGER_NAMES
+    if isinstance(node, ast.Attribute):
+        return node.attr.lstrip("_") in LOGGER_NAMES
+    if isinstance(node, ast.Call):
+        callee = node.func
+        return (isinstance(callee, ast.Attribute) and callee.attr == "getLogger") or (
+            isinstance(callee, ast.Name) and callee.id == "getLogger"
+        )
+    return False
+
+
 class _CallSiteFinder(ast.NodeVisitor):
     def __init__(self) -> None:
         self.sites: list[tuple[str, int]] = []
@@ -44,11 +57,12 @@ class _CallSiteFinder(ast.NodeVisitor):
 
     def visit_Call(self, node: ast.Call) -> None:
         function = node.func
+        # Any `<expr>.<log method>(...)` whose receiver is named like a logger, or comes from
+        # `getLogger(...)`: covers `logger.x`, `self._logger.x`, `logging.getLogger(n).x`.
         is_log_call = (
             isinstance(function, ast.Attribute)
             and function.attr in LOG_METHODS
-            and isinstance(function.value, ast.Name)
-            and function.value.id in LOGGER_NAMES
+            and _is_logger_expression(function.value)
         )
         is_print = isinstance(function, ast.Name) and function.id == "print"
         if is_log_call or is_print:
@@ -91,9 +105,13 @@ def test_every_allow_listed_site_still_logs():
 
 def test_the_scanner_catches_a_call_outside_the_allow_list(tmp_path):
     source = tmp_path / "leaky.py"
-    source.write_text("import logging\nlogger = logging.getLogger(__name__)\n\ndef handle(q):\n    logger.info('q=%s', q)\n    print(q)\n")
+    source.write_text(
+        "import logging\nlogger = logging.getLogger(__name__)\n\n"
+        "class Handler:\n    def handle(self, q):\n        logger.info('q=%s', q)\n"
+        "        self._logger.warning(q)\n        logging.getLogger('x').error(q)\n        print(q)\n"
+    )
     finder = _CallSiteFinder()
 
     finder.visit(ast.parse(source.read_text()))
 
-    assert [function for function, _ in finder.sites] == ["handle", "handle"]
+    assert [function for function, _ in finder.sites] == ["handle"] * 4

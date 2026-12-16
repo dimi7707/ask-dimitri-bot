@@ -17,6 +17,7 @@ CloudWatch to index. Locally, with no handler present, one stdout handler is add
 
 import json
 import logging
+import math
 import sys
 from contextvars import ContextVar
 from datetime import datetime, timezone
@@ -55,7 +56,8 @@ def _matches_type(value: object, expected: type) -> bool:
     if expected is str:
         return isinstance(value, str) and len(value) <= MAX_STRING_FIELD_LENGTH
     if expected is float:
-        return isinstance(value, (int, float))
+        # A NaN or inf would be written as a bare `NaN`/`Infinity` token, which is not valid JSON.
+        return isinstance(value, (int, float)) and math.isfinite(value)
     return isinstance(value, expected)
 
 

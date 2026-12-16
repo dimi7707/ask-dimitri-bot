@@ -60,6 +60,8 @@ def test_formatter_drops_unlisted_and_mistyped_fields():
             "in_scope": "yes",
             "chunks_retrieved": True,
             "best_score": "0.8",
+            "latency_ms": float("nan"),
+            "classifier_ms": float("inf"),
             "answered_by": "generation",
         },
     )
@@ -67,7 +69,15 @@ def test_formatter_drops_unlisted_and_mistyped_fields():
     parsed = json.loads(JsonFormatter().format(record))
 
     assert parsed["answered_by"] == "generation"
-    for dropped in ("question", "language", "in_scope", "chunks_retrieved", "best_score"):
+    for dropped in (
+        "question",
+        "language",
+        "in_scope",
+        "chunks_retrieved",
+        "best_score",
+        "latency_ms",
+        "classifier_ms",
+    ):
         assert dropped not in parsed
 
 

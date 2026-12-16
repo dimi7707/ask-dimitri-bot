@@ -67,7 +67,7 @@ and an unrecognized verdict is silently treated the same as an explicit `IN_SCOP
 - **AC-5** *(invariant)* — `classify_scope`'s return value SHALL NOT change for any input: it SHALL
   continue to return `False` if and only if `verdict.strip().upper() == OUT_OF_SCOPE_LABEL`,
   regardless of whether AC-3's logging fires.
-- **AC-6** *(invariant)* — *(Amended by adb-005: no longer "contain the raw verdict string".)* The AC-3 log record SHALL contain the raw verdict string and SHALL NOT
+- **AC-6** *(invariant)* — *(Amended by adb-005: the record carries the verdict's length, not the string.)* The AC-3 log record SHALL NOT contain the raw verdict string and SHALL NOT
   contain the original `question` text. The project's PII policy (tracked as an open decision
   blocking roadmap item C9) has not been made yet, and the ticket itself only asks for the
   verdict — logging the question as "useful context" would pre-empt a policy decision that has not
@@ -119,7 +119,7 @@ must stay out — and a reasonable future edit could add the question "for conte
 realizing it is choosing a PII stance the project has not decided (`Política de PII` is an open
 item in the project roadmap, currently blocking C9).
 
-**Decision: explicitly excluded, recorded as AC-6.** The log contains only the raw verdict string.
+**Decision: explicitly excluded, recorded as AC-6.** *(Amended by adb-005: the log contains only the verdict's length, since the verdict can echo the question.)*
 
 *Rejected:* including the question for easier debugging. Correlating a logged verdict back to its
 request is possible via existing request-level context (timestamp, and later a request ID under
