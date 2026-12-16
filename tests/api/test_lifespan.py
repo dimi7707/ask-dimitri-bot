@@ -12,7 +12,6 @@ an override bypasses the cache these tests are about.
 import json
 import logging
 
-import pytest
 from fastapi.testclient import TestClient
 
 from app.api import deps

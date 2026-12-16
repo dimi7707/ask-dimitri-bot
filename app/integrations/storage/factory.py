@@ -1,4 +1,4 @@
-from typing import Callable
+from collections.abc import Callable
 
 from app.core.config import Settings, get_settings
 from app.integrations._registry import resolve_provider

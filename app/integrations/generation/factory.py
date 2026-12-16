@@ -1,8 +1,9 @@
-from typing import Callable
+from collections.abc import Callable
 
 from app.core.config import Settings, get_settings
 from app.integrations._registry import resolve_provider
 from app.integrations.generation.base import GenerationProvider
+
 
 def _build_bedrock_provider() -> GenerationProvider:
     """Takes no arguments on purpose, and reads the process-wide settings itself.

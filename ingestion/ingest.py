@@ -9,7 +9,7 @@ import logging
 import tempfile
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from app.integrations.document_processing.base import UnsupportedDocumentTypeError
@@ -113,7 +113,7 @@ def _load_and_chunk(key: str, *, storage, processor):
 
 
 def _default_version() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def main(argv: list[str] | None = None) -> int:

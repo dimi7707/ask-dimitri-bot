@@ -1,8 +1,9 @@
-from typing import Callable
+from collections.abc import Callable
 
 from app.core.config import Settings, get_settings
 from app.integrations._registry import resolve_provider
 from app.integrations.embeddings.base import EmbeddingProvider
+
 
 def _build_bedrock_provider() -> EmbeddingProvider:
     """Takes no arguments on purpose, and reads the process-wide settings itself.
