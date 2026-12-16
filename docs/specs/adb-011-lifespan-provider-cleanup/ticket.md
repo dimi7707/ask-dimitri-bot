@@ -44,11 +44,11 @@ relacionados: adb-001, adb-002, adb-004, adb-006
 
 ## Criterios de aceptación
 
-- [ ] Con el cliente de pruebas usado como context manager, al salir se invoca `reset_providers()` (los caches quedan vacíos y `close()` llamado en los providers cacheados).
-- [ ] Arrancar la app no construye ningún provider (test que lo verifica).
-- [ ] Una falla en `reset_providers()` durante el cierre se loguea y no propaga.
-- [ ] Las rutas, respuestas y tests existentes no cambian de comportamiento.
-- [ ] Suite completa verde.
+- [x] Con el cliente de pruebas usado como context manager, al salir se invoca `reset_providers()` (los caches quedan vacíos y `close()` llamado en los providers cacheados).
+- [x] Arrancar la app no construye ningún provider (test que lo verifica).
+- [x] Una falla en `reset_providers()` durante el cierre se loguea y no propaga.
+- [x] Las rutas, respuestas y tests existentes no cambian de comportamiento.
+- [x] Suite completa verde.
 
 ## Fuera de alcance
 

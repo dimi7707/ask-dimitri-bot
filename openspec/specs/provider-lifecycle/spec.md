@@ -221,3 +221,25 @@ live.
 - **WHEN** the standalone ingestion script runs
 - **THEN** it constructs its providers once at entry point and passes them down explicitly,
   unaffected by the API dependency cache
+
+### Requirement: Cached providers are released on application shutdown, and not between Lambda invocations
+Where the runtime delivers an ASGI lifespan shutdown (uvicorn, `docker compose`, the test client),
+the system SHALL release every cached provider and empty every provider cache when the application
+stops, and SHALL NOT fail shutdown if releasing fails; the failure SHALL be logged at ERROR with its
+traceback. Startup SHALL NOT construct any provider. Under AWS Lambda the system SHALL NOT release
+providers between invocations, so a warm execution environment keeps reusing them.
+
+#### Scenario: Shutdown releases the cached providers
+- **WHEN** the application stops under a runtime that delivers an ASGI lifespan shutdown, after
+  serving requests
+- **THEN** every cached provider has been closed once and every provider cache is empty
+
+#### Scenario: A failing release does not block shutdown
+- **WHEN** releasing a cached provider fails during shutdown under such a runtime
+- **THEN** shutdown completes without raising, one ERROR record with the traceback is logged, and
+  every provider cache is still emptied
+
+#### Scenario: A warm Lambda invocation reuses the previous providers
+- **WHEN** a Lambda execution environment serves two consecutive invocations
+- **THEN** both are served by the same provider instances, each built once, and no provider is
+  closed between them
