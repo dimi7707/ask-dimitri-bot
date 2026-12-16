@@ -59,44 +59,37 @@ real-dependency tests never having run.
   with any autofixes needed to get there committed separately from the configuration.
 - **AC-8** — The README SHALL document the local commands that reproduce what CI runs (lint,
   migrate, full test suite against the local stack).
-- **AC-9** — IF the workflow has not finished within **N minutes** (value fixed in Q5), THEN the
+- **AC-9** — IF the workflow has not finished within **15 minutes**, THEN the
   system SHALL cancel it and report failure rather than hang.
 
 ## Open questions
 
-1. **Ruff autofixes vs. in-flight branches.** The ticket says "no `app/` changes" and also allows
-   trivial autofixes. Rules like import sorting and `UP` modernization touch ~34 fixable findings
-   across existing files, and eight other `adb-*` branches are open right now. Autofixing `app/`
-   risks merge conflicts for all of them; restricting to rules that need no fixes avoids that but
-   weakens lint. Which trade?
-2. **Rule set and line length.** At ruff's default width (88) there are ~800 `E501` findings; at
-   100, 159; at 120, none. Which line length and which rule families (e.g. `E,F,I,B,UP`) form the
-   initial set? Any non-fixable findings (B008 in FastAPI `Depends` defaults, etc.) need an
-   explicit ignore or a fix.
-3. **How is "no skipped test" enforced?** Relying on a human reading the pytest summary (the
-   ticket's wording) means a service that fails to start silently turns the job green again.
-   Should CI fail automatically on any skip (and if so, what about skips that are legitimate
-   elsewhere), or is reading the summary acceptable?
-4. **Where does the skip policy live?** Fail-on-skip can be a CI-only check, or a pytest option
-   that also applies locally (where skipping without the stack is documented behavior in the
-   README and `make test`). Local behavior must not change unless decided here.
-5. **Job time limit and triggers.** What timeout (AC-9's N)? Should a newer push to the same PR
-   cancel the in-progress run? Should PRs from forks run (they get no secrets, and none are
-   needed)?
-6. **Docs/spec-only PRs.** Should CI run on PRs that only change `docs/`? Skipping them via path
-   filters is cheap but makes the status check absent — which breaks later "required check"
-   protection for those PRs.
-7. **Supply-chain pinning.** Pin GitHub Actions and the service images (`pgvector/pgvector:pg16`,
-   `localstack/localstack:3`) to what, exactly: major tags, exact versions, or digests? Unpinned
-   LocalStack in particular can break CI with no repo change.
-8. **First-run downloads.** The LlamaIndex tests download tiktoken/NLTK data on first run (README).
-   In CI that is network on every run unless cached; a flaky download looks like a code failure.
-   Cache it, or accept it?
-9. **Local parity entry point.** Is documenting the raw commands enough (AC-8), or should a
-   `make lint` / `make ci` target be added so the local command is one word? A Makefile target is
-   outside the ticket's component list.
-10. **Coverage surface.** Log line only, or also an uploaded artifact / job summary? The ticket
-    says "in the log".
+All **Closed** after the blindspot pass.
+
+1. **Ruff autofixes vs. in-flight branches — Closed.** Apply the trivial autofixes in their own
+   commit, as the ticket allows. Rationale: lint at full strength outweighs a few easily rebased
+   import/typing conflicts in the eight open `adb-*` branches. Only mechanical, rule-driven edits;
+   no business-logic rewrites.
+2. **Rule set and line length — Closed.** Rule families `E,F,I,B,UP`, `line-length = 120` (zero
+   `E501` findings at 120 today). Findings that cannot be autofixed (e.g. `B008` on FastAPI
+   `Depends` defaults) are handled by an explicit, commented config entry, not by rewriting code.
+3. **How "no skipped test" is enforced — Closed.** CI fails automatically on any skip; it does not
+   depend on someone reading the summary. A downed service can no longer turn the job green.
+4. **Where the skip policy lives — Closed.** CI only. Local `make test` keeps skipping the provider
+   suites when the stack is down, as the README documents; local behavior does not change.
+5. **Job limit and triggers — Closed.** 15-minute timeout (AC-9: N = 15); a newer push to the same
+   PR cancels the in-progress run; PRs from forks run (no secrets are used or needed); workflow
+   permissions limited to `contents: read`.
+6. **Docs/spec-only PRs — Closed.** CI always runs; no path filters, so the check always reports
+   and can later be made required on `main` without blocking docs PRs.
+7. **Pinning — Closed.** Actions pinned to major tags; service images identical to
+   `docker/docker-compose.yml` (`pgvector/pgvector:pg16`, `localstack/localstack:3`) so local and CI
+   match.
+8. **First-run downloads — Closed.** Cache the tiktoken/NLTK data alongside the uv cache to cut
+   network dependence and flakiness.
+9. **Local parity entry point — Closed.** Document the raw commands in the README (AC-8); no new
+   Makefile target (outside the ticket's components).
+10. **Coverage surface — Closed.** Job log only, terminal report; no artifact or step summary.
 
 ## Constraints from the repo's own rules
 
