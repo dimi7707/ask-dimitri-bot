@@ -58,6 +58,8 @@ and an unrecognized verdict is silently treated the same as an explicit `IN_SCOP
 - **AC-3** — WHEN `classify_scope` receives a verdict whose `strip().upper()` is neither
   `OUT_OF_SCOPE_LABEL` nor `IN_SCOPE_LABEL`, the system SHALL emit a log record, at **WARNING**
   level or higher, containing that raw verdict string.
+  *(Amended by adb-005: the record now carries only the verdict's length in characters, never the
+  string — a model can echo the question back as its verdict.)*
 - **AC-4** — WHEN `classify_scope` receives a verdict whose `strip().upper()` equals `IN_SCOPE_LABEL`
   or `OUT_OF_SCOPE_LABEL` exactly, the system SHALL NOT emit the AC-3 log record — either is an
   explicit, recognized answer rather than an anomaly, and logging either on every ordinary request
@@ -65,7 +67,7 @@ and an unrecognized verdict is silently treated the same as an explicit `IN_SCOP
 - **AC-5** *(invariant)* — `classify_scope`'s return value SHALL NOT change for any input: it SHALL
   continue to return `False` if and only if `verdict.strip().upper() == OUT_OF_SCOPE_LABEL`,
   regardless of whether AC-3's logging fires.
-- **AC-6** *(invariant)* — The AC-3 log record SHALL contain the raw verdict string and SHALL NOT
+- **AC-6** *(invariant)* — *(Amended by adb-005: no longer "contain the raw verdict string".)* The AC-3 log record SHALL contain the raw verdict string and SHALL NOT
   contain the original `question` text. The project's PII policy (tracked as an open decision
   blocking roadmap item C9) has not been made yet, and the ticket itself only asks for the
   verdict — logging the question as "useful context" would pre-empt a policy decision that has not

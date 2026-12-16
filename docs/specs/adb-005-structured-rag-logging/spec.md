@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Proposed |
+| **Status** | Implemented |
 | **Ticket** | [ticket.md](./ticket.md) (adb-005) |
 | **Type** | feature (observability) |
 | **Related** | adb-003 (first logging; AC-6 forbids question text in logs), adb-004 (provider-error logging), adb-010 (rate limit), AWS-9 (blocked by this) |
