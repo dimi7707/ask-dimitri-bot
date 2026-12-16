@@ -226,6 +226,7 @@ environment variable. See `.env.example` for a ready-to-copy local set.
 | `SIMILARITY_THRESHOLD` | `0.6` | Below this best score, the assistant declines instead of generating |
 | `SIMILARITY_TOP_K` | `5` | Chunks requested from the vector store |
 | `INCLUDE_DEBUG_CONTEXT` | `false` | Adds `debug_context` (chunks + scores) to `/chat` responses |
+| `LOG_LEVEL` | `INFO` | Level of the application loggers (`DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`; case-insensitive, invalid falls back to `INFO`). Third-party loggers stay at `WARNING`. Above `INFO` the per-request `chat_request` summary is not emitted |
 | `CHUNK_SIZE` / `CHUNK_OVERLAP` | `512` / `50` | Chunking, in tokens, at ingestion time |
 | `STORAGE_PROVIDER` | `s3` | Selects the storage implementation |
 | `EMBEDDING_PROVIDER` | `bedrock` | Selects the embedding implementation |
