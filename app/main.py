@@ -8,8 +8,14 @@ from mangum import Mangum
 
 from app.api import deps
 from app.api.errors import catch_unhandled, register_exception_handlers
+from app.api.middleware import RequestIdMiddleware
 from app.api.routes import chat, health
 from app.core.config import Settings, get_settings
+from app.core.logging_config import configure_logging
+
+# Configured at import because Lambda gives no earlier hook: the first log line of a cold start must
+# already be JSON, and Mangum runs with the ASGI lifespan off.
+configure_logging(get_settings().log_level)
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +62,9 @@ def create_app(settings: Settings) -> FastAPI:
             allow_headers=["Content-Type"],
             allow_credentials=False,
         )
+    # Added last, so outermost: every log line of the request, including the one the catch-all above
+    # writes for an unhandled exception, carries the request id.
+    app.add_middleware(RequestIdMiddleware)
     return app
 
 

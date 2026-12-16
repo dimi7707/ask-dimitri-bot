@@ -48,6 +48,11 @@ class Settings(BaseSettings):
     similarity_top_k: int = 5
     include_debug_context: bool = False
 
+    # Level of the application loggers (`app.*`) only; the root logger stays at WARNING so third-party
+    # SDKs never log request bodies. Parsed by `app.core.logging_config.configure_logging`, which
+    # falls back to INFO on an invalid value rather than failing a cold start over a typo.
+    log_level: str = "INFO"
+
     # Document chunking (tokens), applied at ingestion time.
     chunk_size: int = 512
     chunk_overlap: int = 50

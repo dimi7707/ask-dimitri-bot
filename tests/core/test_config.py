@@ -199,3 +199,11 @@ def test_env_example_loads_and_enables_docs_and_the_local_astro_origin():
 
     assert settings.enable_api_docs is True
     assert settings.cors_allowed_origins == ["http://localhost:4321"]
+
+
+def test_log_level_defaults_to_info_and_reads_env(monkeypatch):
+    assert Settings(_env_file=None).log_level == "INFO"
+
+    monkeypatch.setenv("LOG_LEVEL", "debug")
+
+    assert Settings(_env_file=None).log_level == "debug"

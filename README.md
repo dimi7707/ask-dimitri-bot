@@ -229,6 +229,7 @@ environment variable. See `.env.example` for a ready-to-copy local set.
 | `INCLUDE_DEBUG_CONTEXT` | `false` | Adds `debug_context` (chunks + scores) to `/chat` responses |
 | `CORS_ALLOWED_ORIGINS` | *(empty)* | Origins a browser may call the API from, comma-separated (`https://a.com, http://localhost:4321`). Empty means no CORS at all. Each entry must be exactly `scheme://host[:port]` — lowercase, no path or trailing slash, no default port (`:80`/`:443`); `*` and anything else are rejected at startup. Only `GET`, `POST`, `OPTIONS` and the `Content-Type` header are allowed, and never credentials |
 | `ENABLE_API_DOCS` | `false` | Serves `/docs`, `/redoc` and `/openapi.json`. Off by default because behind the API Gateway proxy they would be public. Accepts `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off`, `t`/`f`, `y`/`n`; any other value fails startup |
+| `LOG_LEVEL` | `INFO` | Level of the application loggers (`DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`; case-insensitive, invalid falls back to `INFO`). Third-party loggers stay at `WARNING`. Above `INFO` the per-request `chat_request` summary is not emitted |
 | `CHUNK_SIZE` / `CHUNK_OVERLAP` | `512` / `50` | Chunking, in tokens, at ingestion time |
 | `STORAGE_PROVIDER` | `s3` | Selects the storage implementation |
 | `EMBEDDING_PROVIDER` | `bedrock` | Selects the embedding implementation |
