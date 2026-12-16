@@ -31,3 +31,15 @@ dev = [
     "reportlab>=5.0.1",
     "ruff>=0.17.7",
 ]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.ruff.lint.flake8-bugbear]
+# FastAPI declares dependencies as call expressions in parameter defaults (`Depends(...)`), which
+# bugbear's B008 flags as a mistake; here it is the framework's idiom.
+extend-immutable-calls = ["fastapi.Depends", "fastapi.Query"]
