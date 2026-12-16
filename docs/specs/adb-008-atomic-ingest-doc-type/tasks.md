@@ -17,7 +17,10 @@ stack (`make up`).
 ## 2. Atomic replace in the vector store (thin slice, old methods still present)
 
 - [ ] 2.1 Add `replace_document(document_id, filename, doc_type, version, chunks)` to the
-      `VectorStoreProvider` Protocol — **AC-1, AC-2**, `base.py`
+      `VectorStoreProvider` Protocol and, in the same step, to the 4 fakes (`test_factory.py` asserts
+      `isinstance(..., VectorStoreProvider)` on a `runtime_checkable` Protocol, so a fake without it
+      turns red) — **AC-1, AC-2**, `base.py`, `tests/integrations/vector_store/test_factory.py`,
+      `tests/api/fakes.py`, `tests/services/test_retrieval.py`, `tests/ingestion/test_ingest.py`
 - [ ] 2.2 Implement it in `PgVectorStoreProvider`: one session; `INSERT … ON CONFLICT (id) DO UPDATE`
       on `documents` first, then `delete(DocumentChunk)`, then the chunk inserts, then one commit;
       explicit rollback on any exception — **AC-1, AC-2, AC-7**, `pgvector_provider.py`
@@ -28,11 +31,16 @@ stack (`make up`).
   - `test_replace_document_leaves_other_documents_untouched` — AC-2
   - `test_replace_document_failure_keeps_previous_registry_row_and_chunks` — AC-1 (wrong-dimension
     embedding makes the insert fail; assert filename, `doc_type`, version and chunks unchanged)
-  - `test_concurrent_replace_document_leaves_exactly_one_runs_chunks` — AC-7 (threads, one id,
-    distinct chunk sets; assert the stored set equals exactly one thread's set)
-- [ ] 2.4 Add a write-path case for `replace_document` to
-      `test_pgvector_errors.py::test_write_path_errors_are_not_translated` (an `OperationalError`
-      still propagates untranslated) — **AC-8**
+  - `test_replace_document_waits_for_a_held_lock_on_the_registry_row` — AC-7, the proof: a second
+    session holds the row via `SELECT … FOR UPDATE`; `replace_document` must still be blocked after
+    a short wait and complete only after the lock is released
+  - `test_concurrent_replace_document_leaves_exactly_one_runs_chunks` — AC-7, smoke only (≤ 3
+    threads, one id, distinct chunk sets; stored set equals exactly one thread's set)
+- [ ] 2.4 Port `test_pgvector_errors.py::test_write_path_errors_are_not_translated` from
+      `upsert_document` to `replace_document` (an `OperationalError` still propagates untranslated),
+      extending its `RaisingSession` double with whatever `replace_document` calls (`execute`,
+      `add`, `commit`, `rollback`) so it fails with `OperationalError` and not `AttributeError`.
+      This guards error propagation in the provider; the run-level exit status of AC-8 is proven in 3.5
 
 ## 3. Ingestion: semantic `doc_type`, skip rules, empty documents
 
@@ -44,9 +52,15 @@ stack (`make up`).
 - [ ] 3.3 Extract `_ingest_keys` (skip `UnsupportedDocumentTypeError` and
       `UnrecognizedDocumentKeyError` with a warning, propagate everything else) and use it from
       both `ingest_all` and `main`'s explicit-keys path — **AC-5, AC-8**
-- [ ] 3.4 Update the ingestion fakes in `tests/ingestion/test_ingest.py`: `FakeVectorStore` gains
-      all-or-nothing `replace_document` (a failure injected before commit leaves state unchanged);
-      migrate the existing tests' keys to `documents/cv/cv.pdf` and the expected `doc_type` to `cv`
+- [ ] 3.0 (do before 3.2) `FakeVectorStore` in `tests/ingestion/test_ingest.py`: all-or-nothing
+      `replace_document` (a failure injected before commit leaves state unchanged). The fake-level
+      tests prove ingestion's control flow only; the real-database proof of AC-1 is in 2.3
+- [ ] 3.4 Migrate the existing ingestion tests' keys to the convention: `documents/cv.pdf` →
+      `documents/cv/cv.pdf` with expected `doc_type` `cv`, and the unsupported-extension tests
+      `test_ingest_document_rejects_an_unsupported_file_type_without_persisting_anything`
+      (`documents/notes.txt`) and `test_ingest_all_skips_unsupported_files_and_still_ingests_the_supported_ones`
+      (`documents/readme.txt`) to well-formed keys such as `documents/cv/notes.txt`, so they keep
+      exercising the extension path rather than the key-shape path
 - [ ] 3.5 New tests in `tests/ingestion/test_ingest.py`:
   - `test_doc_type_is_taken_from_the_type_folder` (parametrized over `cv`, `perfil_tecnico`,
     `intereses`) — AC-4
@@ -55,34 +69,41 @@ stack (`make up`).
     `documents/cv/old/x.pdf`, `other/cv/x.pdf`): nothing downloaded, embedded or written,
     warning names the key — AC-5
   - `test_ingest_all_continues_after_an_unrecognized_key` — AC-5
-  - `test_main_skips_unrecognized_explicit_keys_and_exits_zero` — AC-5
+  - `test_unsupported_extension_is_skipped_on_both_the_prefix_and_explicit_paths` — AC-9
+  - `test_main_skips_unrecognized_explicit_keys_and_exits_zero` — AC-5, AC-9 (calls `main([...])`
+    with the four `get_*_provider` names in `ingestion.ingest` monkeypatched to fakes; asserts it
+    returns 0)
   - `test_failed_replace_leaves_the_previous_document_intact` — AC-1
   - `test_embedding_failure_writes_nothing` — AC-3
   - `test_zero_chunks_fails_and_keeps_the_previous_version` — AC-6
   - `test_reingesting_leaves_exactly_the_latest_chunks` (replaces today's reindex test) — AC-2
-  - `test_a_non_key_failure_aborts_the_run_and_earlier_documents_stay_complete` — AC-8
-- [ ] 3.6 Update `tests/integrations/vector_store/test_factory.py`, `tests/api/fakes.py` and
-      `tests/services/test_retrieval.py` fakes to also implement `replace_document` (old methods
-      still present here, so the suite stays green)
+  - `test_a_non_key_failure_aborts_the_run_and_earlier_documents_stay_complete` — AC-8 (through
+    `main([...])` with the same monkeypatching; a failing embedder makes the exception propagate
+    out of `main`, which is the non-zero exit; the earlier document's chunks are still in the fake)
 
 ## 4. Remove the old write path
 
 - [ ] 4.1 Remove `upsert_document`, `upsert_chunks` and `delete_by_document_id` from the Protocol,
       `PgVectorStoreProvider`, and all 4 fakes; delete or port their tests (the old
       `delete_by_document_id` and `upsert_chunks` pgvector tests are superseded by 2.3) — **AC-2**
-- [ ] 4.2 Add the single-deleter gate in `tests/architecture/`: AST scan of `app/` and `ingestion/`
-      for `delete(DocumentChunk …)` calls — exactly one, in `pgvector_provider.py` — and for raw
-      `DELETE FROM document_chunks` strings and `session.delete(` calls — none. Include a
-      self-test that a second `delete(DocumentChunk)` in a synthetic module is flagged and the
-      permitted one is not — **AC-2**
+- [ ] 4.2 Add the single-deleter gate in `tests/architecture/` exactly as specified in `plan.md`
+      ("Gates this change adds": allow-list, one deletion lexically inside
+      `PgVectorStoreProvider.replace_document`, all listed call forms and `DELETE`/`TRUNCATE`
+      strings). Self-test: each bypass variant (aliased import, `sqlalchemy.delete`,
+      `delete(models.DocumentChunk)`, `.query(...).delete()`, `__table__.delete()`, `session.delete`,
+      raw and f-string `DELETE`/`TRUNCATE`, a second delete in another method of the provider) is
+      flagged in a synthetic module, and the one permitted deletion is not — **AC-2**
 
 ## 5. Contract and docs
 
-- [ ] 5.1 Update `openspec/specs/document-ingestion/spec.md`: `doc_type` scenario, atomic-replace
+- [ ] 5.1 Update `openspec/specs/document-ingestion/spec.md`: `doc_type` scenario, the "Unsupported
+      file type is rejected" scenario (now skip-with-warning and continue, AC-9), atomic-replace
       wording in "Idempotent reindexing", scenarios for key convention, skip with warning, and
       rollback on failure
-- [ ] 5.2 Update `README.md`: the `documents/<doc_type>/<file>` convention and closed set, examples
-      become `documents/cv/cv.pdf`, skip-with-warning behavior, and the orphan limitation (moving a
+- [ ] 5.2 Update `README.md` (local-ingest example, `make ingest` example, the "Upload the profile
+      documents under a `documents/` prefix" paragraph, the production `--prefix documents/`
+      example) and the `Makefile` `ingest` comment: the `documents/<doc_type>/<file>` convention and
+      closed set, examples become `documents/cv/cv.pdf` and `documents/perfil_tecnico/profile.pdf`, skip-with-warning behavior, and the orphan limitation (moving a
       file creates a new document; delete the old one by hand)
 - [ ] 5.3 Update `Guía de configuración AWS` in the second brain with the same convention (via the
       second-brain skill; outside this repo and this PR)
@@ -90,9 +111,14 @@ stack (`make up`).
 ## 6. Verify nothing else regressed
 
 - [ ] 6.1 Confirm each new test fails against the unfixed code (revert the change locally, or check
-      the failing run from 2.3 / 3.5), so it guards the regression instead of passing vacuously
+      the failing run from 2.3 / 3.5), so it guards the regression instead of passing vacuously.
+      Exempt: `test_embedding_failure_writes_nothing` (AC-3), which guards behavior that already
+      holds today (embeddings are computed before any write) and passes unfixed by design. For AC-7,
+      remove the upsert-first statement and confirm the lock-wait test fails
 - [ ] 6.2 Run the full suite with the local stack up and confirm it is green at the baseline count
-      plus the new tests, with **no** pgvector test skipped
+      plus the new tests, with **no** pgvector test skipped (the pgvector module skips silently when
+      Postgres is unreachable and the repo has no CI, so this manual check is the gate for AC-1,
+      AC-2 and AC-7)
 - [ ] 6.3 Run the linter/formatter the repo defines in `pyproject.toml` and `Makefile` and confirm clean
 - [ ] 6.4 Smoke test: `make ingest ARGS="documents/cv/cv.pdf documents/cv.pdf"` ingests the first as
       `doc_type=cv` and warns on the second with exit 0
@@ -117,5 +143,6 @@ merge), every AC covered by a named test, suite green including the pgvector tes
 | AC-4 | 3.1, 3.2 | `test_doc_type_is_taken_from_the_type_folder` |
 | AC-5 | 3.1, 3.3 | `test_key_with_unknown_folder_is_skipped_with_a_warning`; `test_malformed_keys_are_skipped`; `test_ingest_all_continues_after_an_unrecognized_key`; `test_main_skips_unrecognized_explicit_keys_and_exits_zero` |
 | AC-6 | 3.1, 3.2 | `test_zero_chunks_fails_and_keeps_the_previous_version` |
-| AC-7 | 2.2 | `test_concurrent_replace_document_leaves_exactly_one_runs_chunks` |
-| AC-8 | 2.4, 3.3 | `test_a_non_key_failure_aborts_the_run_and_earlier_documents_stay_complete`; the `test_pgvector_errors.py` write-path case |
+| AC-7 | 2.2 | `test_replace_document_waits_for_a_held_lock_on_the_registry_row` (proof); `test_concurrent_replace_document_leaves_exactly_one_runs_chunks` (smoke) |
+| AC-8 | 3.3 | `test_a_non_key_failure_aborts_the_run_and_earlier_documents_stay_complete` (via `main`); `test_pgvector_errors.py` write-path case guards error propagation (2.4) |
+| AC-9 | 3.3, 3.5 | `test_unsupported_extension_is_skipped_on_both_the_prefix_and_explicit_paths`; `test_main_skips_unrecognized_explicit_keys_and_exits_zero` |

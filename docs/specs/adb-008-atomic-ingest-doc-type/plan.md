@@ -2,19 +2,19 @@
 
 ## Context
 
-Today (`main` ec66102):
+Today (`origin/main` 96326b1; symbols are cited by name because line numbers drift):
 
-- `ingest_document` (`ingestion/ingest.py:46-80`) loads and chunks, embeds every chunk (no DB
+- `ingest_document` (`ingestion/ingest.py`) loads and chunks, embeds every chunk (no DB
   touched yet — correct, keep), then calls three provider methods, each opening its own session and
-  committing: `upsert_document` (`pgvector_provider.py:39`), `delete_by_document_id` (`:68`),
-  `upsert_chunks` (`:48`, which itself starts with the same `delete`). A failure after the second
+  committing: `upsert_document`, `delete_by_document_id` and
+  `upsert_chunks` (all in `pgvector_provider.py`; `upsert_chunks` itself starts with the same `delete`). A failure after the second
   commit leaves a registered document with no chunks.
 - `upsert_document` does `session.get` then `add`: a read-then-write race, no lock.
-- `doc_type=Path(key).suffix...` (`ingest.py:71`) stores `"pdf"`.
-- `main` runs explicit keys through a bare list comprehension (`ingest.py:119`), so only the
+- `doc_type=Path(key).suffix...` in `ingest_document` stores `"pdf"`.
+- `main` runs explicit keys through a bare list comprehension, so only the
   prefix path (`ingest_all`) skips unsupported files.
 - `delete_by_document_id` has no caller outside `ingest_document`; it is also declared in the
-  `VectorStoreProvider` Protocol (`base.py:25`) and re-implemented by 4 test fakes.
+  `VectorStoreProvider` Protocol (`base.py`) and re-implemented by 4 test fakes.
 
 ## Decisions
 
@@ -54,9 +54,10 @@ is never downloaded, chunked, or embedded. It is a new exception defined in `ing
 
 A shared `_ingest_keys(keys, …)` loop catches `UnsupportedDocumentTypeError` and
 `UnrecognizedDocumentKeyError`, logs a warning, and continues. `ingest_all` and `main` (explicit
-keys) both use it, so the rule is the same on both paths (AC-5). Side effect, deliberate: an
-explicit key with an unsupported *extension* is now also skipped rather than aborting the run — it
-was the same inconsistency. Any other exception propagates; `main` exits non-zero via the uncaught
+keys) both use it, so the rule is the same on both paths (AC-5, AC-9). The unsupported-*extension*
+skip is a stated behavior (AC-9), not a side effect: an explicit key with an unsupported extension
+used to abort the run while the same key under a prefix was skipped. The extension is only known
+to be unsupported after the processor sees the file, so AC-9 (unlike AC-5) may download it. Any other exception propagates; `main` exits non-zero via the uncaught
 error and earlier documents are already committed (AC-8).
 
 Rejected: validating in the vector store (it should not know S3 key conventions); catching a broad
@@ -70,11 +71,14 @@ store. Rejected: also guarding in the provider — a second place for the same r
 
 ### Convention is documented where operators read it
 
-README and `Guía de configuración AWS` (second brain, outside this repo — updated at implementation
-time by the second-brain skill, not in this PR) gain the `documents/<doc_type>/<file>` convention,
-the closed set, the skip-with-warning behavior, and the orphan limitation (moving a file creates a
-new document; delete the old one by hand). The README's `documents/cv.pdf` examples become
-`documents/cv/cv.pdf`.
+README (the local-ingest example, the `make ingest` example, the "Upload the profile documents
+under a `documents/` prefix" paragraph and the `--prefix documents/` production example), the
+`Makefile` `ingest` comment, and `Guía de configuración AWS` (second brain, outside this repo —
+updated after merge by the second-brain skill, not in this PR) gain the
+`documents/<doc_type>/<file>` convention, the closed set, the skip-with-warning behavior, and the
+orphan limitation (moving a file creates a new document; delete the old one by hand). Examples
+become `documents/cv/cv.pdf` and `documents/perfil_tecnico/profile.pdf` (the old `profile.pdf`
+example maps to `perfil_tecnico`).
 
 ## Affected layers
 
@@ -83,8 +87,8 @@ new document; delete the old one by hand). The README's `documents/cv.pdf` examp
 | Ingestion | `ingestion/ingest.py` | `DOC_TYPES`, `doc_type_for`, two new exceptions, empty-document check, single `replace_document` call, shared `_ingest_keys` skip loop used by `ingest_all` and `main` |
 | Integration (port) | `app/integrations/vector_store/base.py` | Protocol: add `replace_document`; remove `upsert_document`, `upsert_chunks`, `delete_by_document_id` |
 | Integration (adapter) | `app/integrations/vector_store/pgvector_provider.py` | Implement `replace_document` (one session, upsert-first, delete, insert, one commit, rollback on error); remove the three old methods |
-| Capability spec | `openspec/specs/document-ingestion/spec.md` | Reword "Ingesting a supported document" (doc_type), "Idempotent reindexing" (atomic replace, not delete-then-insert), add scenarios for key convention, skip, and rollback |
-| Docs | `README.md` | Convention, examples, limitation |
+| Capability spec | `openspec/specs/document-ingestion/spec.md` | Reword "Ingesting a supported document" (doc_type), "Unsupported file type is rejected" (now skip-with-warning and continue, AC-9, instead of "fails with a clear error"), "Idempotent reindexing" (atomic replace, not delete-then-insert), add scenarios for key convention, skip, and rollback |
+| Docs | `README.md`, `Makefile` (comment) | Convention, examples, limitation |
 | Tests | see `tasks.md` | `test_ingest.py`, `test_pgvector_provider.py`, `test_pgvector_errors.py`, `test_factory.py`, `tests/api/fakes.py`, `tests/services/test_retrieval.py` |
 
 Dependency direction is unchanged: ingestion → integration port; the adapter imports models; the
@@ -97,16 +101,20 @@ port imports nothing from ingestion. No schema change, no migration (`doc_type` 
 |---|---|---|---|
 | AC-1 | Failed write leaves previous document intact | The single transaction in `PgVectorStoreProvider.replace_document` (one commit; rollback on any exception) | `test_pgvector_provider.py`: seed a document, then call `replace_document` with a chunk whose embedding has the wrong dimension (the database rejects the insert — a real failure, not a mock); assert the old registry row and chunks are unchanged. Ingest level: fake store raising in `replace_document` leaves the fake's prior state (fake mirrors all-or-nothing) |
 | AC-2 | Exactly the latest run's chunks | The `delete(DocumentChunk)` inside `replace_document`, the only one in `app/` and `ingestion/` | `test_pgvector_provider.py` reindex test (replace twice with different chunk sets, search returns only the second) + the single-deleter gate below |
-| AC-7 | Concurrent runs never mix or double | The registry upsert at the top of `replace_document` (row lock until commit) | `test_pgvector_provider.py`: N threads call `replace_document` for one id with distinct chunk sets; afterwards the stored chunks equal exactly one thread's set. Probabilistic by nature, so the test also asserts count == one set's size, which any interleaving that duplicates would violate |
+| AC-7 | Concurrent runs never mix or double | The registry upsert at the top of `replace_document` (row lock until commit) | **Deterministic:** `test_pgvector_provider.py` holds the document's registry row locked from a second session (`SELECT … FOR UPDATE`), starts `replace_document` for the same id in a thread, asserts it has **not** finished after a short wait, releases the lock, and asserts it then finishes — this fails if the upsert-first lock is removed. **Smoke:** at most 3 threads (the provider pool is 1 + 2 overflow) replace one id with distinct chunk sets; stored chunks equal exactly one thread's set. The smoke test can pass by luck and is not the proof |
 
 ## Gates this change adds
 
-- **Single-deleter gate** (`tests/architecture/`): scans `app/` and `ingestion/` for
-  `delete(DocumentChunk` (AST: a call to `delete` with `DocumentChunk` as its first argument) and
-  asserts exactly one occurrence, in `pgvector_provider.py`. Rejects a second delete path written
-  with SQLAlchemy `delete()`. It does **not** catch raw SQL strings (`DELETE FROM document_chunks`)
-  or `session.delete(obj)`; the gate also fails on those two patterns by name so they are not a
-  silent bypass. Migrations and tests are excluded from the scan.
+- **Single-deleter gate** (`tests/architecture/`), an allow-list: in every module under `app/` and
+  `ingestion/` that references `DocumentChunk` or the string `document_chunks`, any call named
+  `delete` (bare, aliased import, `sqlalchemy.delete`, `.delete(...)`, `query(...).delete()`,
+  `__table__.delete()`, `session.delete(...)`) or any string constant matching `DELETE` / `TRUNCATE`
+  (case-insensitive, including f-string pieces) counts as a deletion. Exactly one is allowed and it
+  must sit lexically inside `PgVectorStoreProvider.replace_document`; anything else fails. Migrations
+  and tests are excluded. **Not caught:** a deletion in a module that never names the model or the
+  table (dynamic `getattr`/`metadata.tables[...]` access, a database-level cascade or trigger), and
+  SQL assembled from non-literal parts. The self-test must flag each bypass variant above and accept
+  the one permitted deletion.
 - No new lint rule or type. The Protocol is `runtime_checkable`; `isinstance` only checks method
   *names*, so a fake missing `replace_document` fails the factory/fake tests, a fake with the wrong
   signature does not — accepted, same as today.
@@ -135,5 +143,5 @@ convention.
 
 None — the repo keeps no ADRs. The one architectural rule this establishes ("the vector store is
 written through a single all-or-nothing operation, and only that operation deletes chunks") is
-recorded here and enforced by the single-deleter gate. The capability-level contract change is made
+recorded here and enforced by the single-deleter gate (its limits are stated above). The capability-level contract change is made
 in `openspec/specs/document-ingestion/spec.md` as listed above.

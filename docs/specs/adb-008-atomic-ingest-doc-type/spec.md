@@ -9,14 +9,14 @@
 
 ## Problem
 
-Verified against `main` (ec66102):
+Verified against `origin/main` (96326b1); symbols are cited by name because line numbers drift:
 
-- `ingest_document` (`ingestion/ingest.py:46-80`) persists a document in three separately committed
+- `ingest_document` (`ingestion/ingest.py`) persists a document in three separately committed
   steps: `upsert_document` → `delete_by_document_id` → `upsert_chunks`. If the last step fails, the
   document row is committed with **zero chunks** and the previous chunks are already gone. The
   document silently disappears from retrieval; nothing signals it.
 - Chunk deletion happens twice: `delete_by_document_id` in ingestion, and again inside
-  `upsert_chunks` (`pgvector_provider.py:48`).
+  `upsert_chunks` (`pgvector_provider.py`).
 - `doc_type` is stored as the file extension (`"pdf"`), not the semantic type (`cv`,
   `perfil_tecnico`, `intereses`) the product defines. Nothing can tell a CV from an interests
   document.
@@ -48,16 +48,19 @@ Verified against `main` (ec66102):
 - **AC-1** (invariant) — IF writing the new chunks of a document fails, THEN the system SHALL leave
   that document's previous registry row (filename, `doc_type`, version) and previous chunks exactly
   as they were before the run.
-- **AC-2** (invariant) — WHEN a document is ingested again, the system SHALL leave it with exactly
-  the chunks of the latest run — no chunk from an earlier run, no duplicates.
+- **AC-2** (invariant) — WHEN an ingestion of a document completes successfully, the system SHALL
+  leave it with exactly the chunks of that run (and, if runs overlap, of the run that commits last)
+  — no chunk from an earlier run, no duplicates. A failed run changes nothing (AC-1, AC-3, AC-6,
+  AC-8).
 - **AC-3** — IF computing any embedding for a document fails, THEN the system SHALL write nothing
   to the vector store for that document (registry row and chunks unchanged).
-- **AC-4** — WHEN a document is ingested from a key of exactly the form `documents/<doc_type>/<file>`
+- **AC-4** — WHEN a document with a supported extension (`.pdf`, `.docx`, `.pptx`) is ingested from a key of exactly the form `documents/<doc_type>/<file>`
   (three `/`-separated segments, lowercase `<doc_type>`) with `<doc_type>` in the closed set {`cv`,
   `perfil_tecnico`, `intereses`}, the system SHALL store that document with `doc_type` equal to
   `<doc_type>`.
 - **AC-5** — IF a key is not of that exact form or its `<doc_type>` is not in the closed set (e.g.
-  `documents/cv.pdf`, `documents/CV/x.pdf`, `documents/cv/old/x.pdf`, `documents/otros/x.pdf`), THEN
+  `documents/cv.pdf`, `documents/CV/x.pdf`, `documents/cv/old/x.pdf`, `documents/otros/x.pdf`, `documents/cv/` with an
+  empty file segment), THEN
   the system SHALL log a warning naming the key, ingest nothing for it (no download, no embedding,
   no write), and continue with the remaining keys. This applies to keys found under a prefix and to
   keys given explicitly on the command line, and a run that only skipped keys still exits with
@@ -65,10 +68,15 @@ Verified against `main` (ec66102):
 - **AC-6** — IF a document yields zero chunks, THEN the system SHALL fail that document with an
   error naming the key and write nothing, leaving any previous registry row and chunks intact.
 - **AC-7** (invariant) — WHILE two ingestions of the same document run concurrently, the system
-  SHALL leave the document with exactly the chunks of one of the two runs (never a mix, never both).
-- **AC-8** — IF a document fails for a reason other than AC-5 (embedding, database, zero chunks),
+  SHALL leave the document with exactly the chunks of one of the two runs — the one that commits
+  last (never a mix, never both).
+- **AC-8** — IF a document fails for a reason other than AC-5 or AC-9 (embedding, database, zero chunks),
   THEN the system SHALL stop the run with a non-zero exit status, and documents ingested earlier in
   the same run SHALL remain complete.
+- **AC-9** — IF a well-formed key (AC-4) has an unsupported file extension, THEN the system SHALL
+  log a warning naming the key, write nothing for it, and continue with the remaining keys, on both
+  the prefix and the explicit-keys paths, with exit status 0 when only skips occurred. (Today only
+  the prefix path skips; the explicit-keys path aborts — an inconsistency this spec removes.)
 
 > The ticket also asks for "a single place that deletes previous chunks". That is an internal
 > structure, not observable behavior (fails the observable-behavior test); it is realized in
@@ -90,6 +98,9 @@ Verified against `main` (ec66102):
    limitation (Non-goals). A deletion-by-key ticket can follow.
 6. **Concurrent runs on the same document.** **Closed.** Serialized per document in the database
    (AC-7), so AC-2 holds without assuming a single operator.
+7. **Unsupported extension on explicit keys.** **Closed (decided at the review gate; confirm in the
+   PR).** Skip-with-warning on both paths (AC-9), matching what prefix mode does today, instead of
+   keeping the explicit-keys path as the one place that aborts.
 
 ## Constraints from the repo's own rules
 
