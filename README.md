@@ -25,6 +25,7 @@ crossed.
 - [Running the tests](#running-the-tests)
 - [Postman](#postman)
 - [Configuration reference](#configuration-reference)
+  - [Changing the daily question limit](#changing-the-daily-question-limit)
 - [Deploying to AWS (manual console setup)](#deploying-to-aws-manual-console-setup)
 
 ---
@@ -56,7 +57,7 @@ from the model, so it is never handed context it could paper over with invented 
 | Services | `app/services/` | `retrieval.py`, `generation.py` — business logic, provider-agnostic |
 | Prompts | `app/core/prompts.py` | System prompt, scope classifier, canned ES/EN answers |
 | Integrations | `app/integrations/<domain>/` | `base.py` (protocol), `factory.py` (resolver), `*_provider.py` (the only files allowed to import an SDK) |
-| Models | `app/models/` | SQLModel tables (`documents`, `document_chunks`) and Pydantic schemas |
+| Models | `app/models/` | SQLModel tables (`documents`, `document_chunks`, `question_limit_config`, `daily_question_count`) and Pydantic schemas |
 | Ingestion | `ingestion/ingest.py` | Standalone script, not an API endpoint |
 
 Swapping a provider means adding one `*_provider.py`, registering it in that domain's
@@ -265,11 +266,33 @@ environment variable. See `.env.example` for a ready-to-copy local set.
 | `LLM_PROVIDER` | `bedrock` | Selects the generation implementation |
 | `VECTOR_STORE_PROVIDER` | `pgvector` | Selects the vector-store implementation |
 | `DOCUMENT_PROCESSOR` | `llamaindex` | Selects the document-processing implementation |
+| `DAILY_QUESTION_LIMIT` | `50` | **Fallback** daily cap on processed questions, used only when the `question_limit_config` row is absent. The cap in force is that row; see [Changing the daily question limit](#changing-the-daily-question-limit). Integer, 1 or more |
+| `QUESTION_LIMIT_TIMEZONE` | `UTC` | IANA zone whose calendar day the cap is counted in. Changing it mid-day can grant one extra allowance, once |
+| `RATE_LIMIT_PROVIDER` | `postgres` | Selects the daily-limit store |
+| `RATE_LIMIT_DB_TIMEOUT` | `3` | Seconds, 0.1 to 10, bounding each of the counter call's three phases (pool wait, connect, statement); worst case added to a request is 3x this, after which the limiter fails open |
 | `DATABASE_URL` | local Postgres DSN | Vector store connection |
 | `DB_POOL_SIZE` / `DB_MAX_OVERFLOW` | `1` / `2` | Connection-pool sizing. The defaults suit Lambda, which serves one request per container; raise them for a runtime that handles concurrency in-process (uvicorn, provisioned concurrency) |
 | `AWS_REGION` | `us-east-1` | Region for Bedrock and S3 |
 | `S3_BUCKET_NAME` | `askdimitri-documents` | Source-document bucket |
 | `S3_ENDPOINT_URL` | unset | Set to the LocalStack endpoint locally; leave unset for real AWS |
+
+### Changing the daily question limit
+
+`/chat` processes at most a fixed number of questions per calendar day (in `QUESTION_LIMIT_TIMEZONE`).
+Past it, the API answers **429** with a friendly `answer` in the question's language and a `Retry-After`
+header, and calls no AI provider. The cap in force is the single row of `question_limit_config`
+(seeded with `50` by the migration); change it with plain SQL, no redeploy, and the next request uses
+the new value:
+
+```sql
+UPDATE question_limit_config SET daily_limit = 100;
+```
+
+`DAILY_QUESTION_LIMIT` is only the fallback if that row is absent. If the counter cannot be reached, the
+request is **admitted uncounted** and an ERROR is logged (`daily question limit unavailable`): the
+counter never takes the bot down. That makes the migration order matter: apply it **before** deploying
+the image, or the cap is silently off. `daily_question_count` keeps one row per day, so it doubles as
+usage history.
 
 ---
 
@@ -306,6 +329,9 @@ Access is per-region, so this must be repeated in every region the Lambda runs i
    ```
    Run this from somewhere with network access to the cluster (a bastion, or temporarily from a
    public subnet).
+   Re-run it for **every release that adds a migration**, *before* deploying the new image: the
+   Lambda image does not contain `alembic/`, and the daily question limit (adb-010) fails open, so
+   deploying first would silently switch the cap off.
 6. Store the credentials in **Secrets Manager** rather than in plaintext Lambda env vars.
 
 ### 3. S3 bucket

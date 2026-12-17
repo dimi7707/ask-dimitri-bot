@@ -2,7 +2,7 @@
 
 ## Purpose
 
-The `POST /chat` endpoint and its RAG behavior — retrieval over pgvector, similarity-threshold hallucination guard, off-topic rejection, bilingual responses, prompt-injection resilience, and the optional `debug_context` payload.
+The `POST /chat` endpoint and its RAG behavior — retrieval over pgvector, similarity-threshold hallucination guard, off-topic rejection, bilingual responses, prompt-injection resilience, the optional `debug_context` payload, and the daily question limit.
 
 ## Requirements
 
@@ -11,7 +11,7 @@ The system SHALL expose `POST /chat` accepting a JSON body with a `question` str
 
 #### Scenario: Valid question returns an answer
 - **WHEN** a client sends `POST /chat` with body `{"question": "¿Qué stack maneja Dimitri?"}`
-- **THEN** the response is HTTP 200 with a JSON body containing a non-empty `answer` string
+- **THEN** the response is HTTP 200 with a JSON body containing a non-empty `answer` string, provided the daily question limit has not been reached (see *Daily question limit*)
 
 #### Scenario: Missing question field is rejected
 - **WHEN** a client sends `POST /chat` with a body that has no `question` field
@@ -22,7 +22,7 @@ The system SHALL expose `POST /chat` accepting a JSON body with a `question` str
 - **THEN** the response is HTTP 422 with a validation error, and no retrieval or generation call is made
 
 ### Requirement: Provider failure responses
-The system SHALL answer a failure of the embeddings, generation or vector-store provider on `POST /chat` with a short, generic JSON error whose status reflects the class of failure, and SHALL log the failure detail instead of returning it. Each body is exactly `{"detail": <fixed string>}`: it SHALL NOT contain SDK exception text, model identifiers or ARNs, a database connection string, a traceback, or any part of the question, and a 429 SHALL carry no `Retry-After` header.
+The system SHALL answer a failure of the embeddings, generation or vector-store provider on `POST /chat` with a short, generic JSON error whose status reflects the class of failure, and SHALL log the failure detail instead of returning it. Each body is exactly `{"detail": <fixed string>}`: it SHALL NOT contain SDK exception text, model identifiers or ARNs, a database connection string, a traceback, or any part of the question, and a 429 from a provider failure SHALL carry no `Retry-After` header (the 429 of the *Daily question limit* is a different response and does carry one).
 
 #### Scenario: Bedrock throttling returns 429
 - **WHEN** the embeddings or generation provider fails because Bedrock returned `ThrottlingException`, `TooManyRequestsException` or `ServiceQuotaExceededException`
@@ -86,3 +86,30 @@ The system SHALL include a `debug_context` field in the `/chat` response — con
 #### Scenario: Debug context omitted when disabled
 - **WHEN** `INCLUDE_DEBUG_CONTEXT=false` (or unset) and a question is answered
 - **THEN** the response body has no `debug_context` field
+
+### Requirement: Daily question limit
+The system SHALL process at most a configured number of questions per calendar day, counted globally in the zone `QUESTION_LIMIT_TIMEZONE` (default `UTC`). The cap in force is the single row of the `question_limit_config` table, changeable at runtime with no restart; `DAILY_QUESTION_LIMIT` (default `50`, integer of 1 or more) applies only when that row is absent. A request that fails validation SHALL NOT be counted.
+
+#### Scenario: The last question of the day is answered and the next is rejected
+- **WHEN** the day's count equals the cap minus one and a valid question arrives, and then another valid question arrives
+- **THEN** the first is processed normally and the second receives HTTP 429 with body `{"answer": <text in the question's language>}` (no `detail`) and a `Retry-After` header holding the whole seconds until the next midnight in the configured zone, at least 1 and at most 90 000
+
+#### Scenario: A rejected request calls no AI provider
+- **WHEN** a question is rejected for the daily limit
+- **THEN** the scope classifier, the embedder, the vector store search and the generator are not invoked, and the count is unchanged
+
+#### Scenario: The cap changes at runtime
+- **WHEN** an operator updates the stored cap
+- **THEN** the next request is judged against the new value; raising the cap from `L` to `L'` while the count is `L` admits exactly `L' - L` more questions that day
+
+#### Scenario: The count restarts with the day
+- **WHEN** the calendar day in the configured zone changes
+- **THEN** the count starts from 0
+
+#### Scenario: A failing counter admits the request
+- **WHEN** the counter cannot be consulted (database unreachable, table missing, or no answer within `RATE_LIMIT_DB_TIMEOUT` per phase)
+- **THEN** the request is processed as if under the cap, uncounted, and the failure is logged at ERROR; the added wait is at most three times `RATE_LIMIT_DB_TIMEOUT`
+
+#### Scenario: Rejection is logged without the question
+- **WHEN** a question is rejected for the daily limit
+- **THEN** the per-request `chat_request` summary is emitted with `answered_by` equal to `rate_limit` and the question's `language`, and no log record contains the question text
