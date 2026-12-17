@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Proposed |
+| **Status** | Implemented |
 | **Ticket** | [ticket.md](./ticket.md) (adb-010, including its 2026-12-16 annex) |
 | **Type** | feature |
 | **Related** | adb-003 (per-question cap), adb-004 (provider errors → 429/503), adb-005 (request summary), adb-011 (cached-provider release) |
