@@ -6,6 +6,7 @@ from sqlmodel import SQLModel
 from alembic import context
 from app.core.config import get_settings
 from app.models.documents import Document, DocumentChunk  # noqa: F401 — registers tables on SQLModel.metadata
+from app.models.rate_limit import DailyQuestionCount, QuestionLimitConfig  # noqa: F401 — same
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.

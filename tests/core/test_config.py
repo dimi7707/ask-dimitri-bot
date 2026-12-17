@@ -257,3 +257,19 @@ def test_rate_limit_db_timeout_rejects_values_outside_the_bound(monkeypatch, val
 
     with pytest.raises(ValidationError, match="rate_limit_db_timeout"):
         Settings(_env_file=None)
+
+
+def test_the_migration_seed_equals_the_settings_default():
+    """Two literals 50 that must not drift: the one the migration inserts and the env-var default.
+
+    The migration cannot read the setting (it runs outside the Lambda), so this test is what keeps
+    the fallback and the seeded cap the same number. Runtime edits of the row are unaffected.
+    """
+    import importlib.util
+
+    (path,) = Path(__file__).resolve().parents[2].glob("alembic/versions/*_create_rate_limit_tables.py")
+    spec = importlib.util.spec_from_file_location("rate_limit_migration", path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+
+    assert migration.SEEDED_DAILY_LIMIT == Settings.model_fields["daily_question_limit"].default
