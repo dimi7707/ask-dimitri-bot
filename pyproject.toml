@@ -17,6 +17,7 @@ dependencies = [
     "pydantic-settings>=2.15.0",
     "python-pptx>=1.0.2",
     "sqlmodel>=0.0.39",
+    "tzdata>=2026.3",
     "uvicorn[standard]>=0.52.4",
 ]
 

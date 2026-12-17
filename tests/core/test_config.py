@@ -207,3 +207,53 @@ def test_log_level_defaults_to_info_and_reads_env(monkeypatch):
     monkeypatch.setenv("LOG_LEVEL", "debug")
 
     assert Settings(_env_file=None).log_level == "debug"
+
+
+# --- adb-010: the daily question limit ----------------------------------------------------------
+
+
+def test_rate_limit_settings_defaults():
+    settings = Settings(_env_file=None)
+
+    assert settings.daily_question_limit == 50
+    assert settings.question_limit_timezone == "UTC"
+    assert settings.rate_limit_provider == "postgres"
+    assert settings.rate_limit_db_timeout == 3
+
+
+def test_rate_limit_settings_honor_environment_overrides(monkeypatch):
+    monkeypatch.setenv("DAILY_QUESTION_LIMIT", "120")
+    monkeypatch.setenv("QUESTION_LIMIT_TIMEZONE", "America/Bogota")
+    monkeypatch.setenv("RATE_LIMIT_DB_TIMEOUT", "0.5")
+
+    settings = Settings(_env_file=None)
+
+    assert settings.daily_question_limit == 120
+    assert settings.question_limit_timezone == "America/Bogota"
+    assert settings.rate_limit_db_timeout == 0.5
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "abc", "1.5"])
+def test_daily_question_limit_rejects_values_below_one_or_not_integers(monkeypatch, value):
+    monkeypatch.setenv("DAILY_QUESTION_LIMIT", value)
+
+    with pytest.raises(ValidationError, match="daily_question_limit"):
+        Settings(_env_file=None)
+
+
+# `America` is a directory in the zone database: ZoneInfo raises IsADirectoryError (an OSError) for
+# it, which is neither of the two errors one would think to catch.
+@pytest.mark.parametrize("value", ["Nowhere/Land", "", "America", "../etc/passwd"])
+def test_question_limit_timezone_rejects_names_that_are_not_zones(monkeypatch, value):
+    monkeypatch.setenv("QUESTION_LIMIT_TIMEZONE", value)
+
+    with pytest.raises(ValidationError, match="question_limit_timezone"):
+        Settings(_env_file=None)
+
+
+@pytest.mark.parametrize("value", ["0", "0.05", "11", "-1", "inf", "nan"])
+def test_rate_limit_db_timeout_rejects_values_outside_the_bound(monkeypatch, value):
+    monkeypatch.setenv("RATE_LIMIT_DB_TIMEOUT", value)
+
+    with pytest.raises(ValidationError, match="rate_limit_db_timeout"):
+        Settings(_env_file=None)
