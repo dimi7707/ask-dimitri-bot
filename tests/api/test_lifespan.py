@@ -17,7 +17,13 @@ from fastapi.testclient import TestClient
 from app.api import deps
 from app.core.config import Settings
 from app.main import app, handler
-from tests.api.fakes import FakeEmbeddingProvider, FakeGenerationProvider, FakeVectorStore, chunk
+from tests.api.fakes import (
+    FakeEmbeddingProvider,
+    FakeGenerationProvider,
+    FakeRateLimitProvider,
+    FakeVectorStore,
+    chunk,
+)
 
 CHAT_BODY = {"question": "¿Qué stack maneja Dimitri?"}
 
@@ -55,6 +61,15 @@ class SpyGenerator(FakeGenerationProvider):
         self.close_calls += 1
 
 
+class SpyRateLimiter(FakeRateLimitProvider):
+    def __init__(self):
+        super().__init__()
+        self.close_calls = 0
+
+    def close(self) -> None:
+        self.close_calls += 1
+
+
 class Wiring:
     """Counts constructions and keeps every built provider, wired in through `deps`' factory names."""
 
@@ -62,6 +77,7 @@ class Wiring:
         self.embedders: list[SpyEmbedder] = []
         self.stores: list[SpyVectorStore] = []
         self.generators: list[SpyGenerator] = []
+        self.rate_limiters: list[SpyRateLimiter] = []
 
         def build(created, make):
             def factory():
@@ -78,6 +94,10 @@ class Wiring:
             deps, "get_vector_store_provider", build(self.stores, lambda: SpyVectorStore(store_closes_badly))
         )
         monkeypatch.setattr(deps, "get_generation_provider", build(self.generators, SpyGenerator))
+        monkeypatch.setattr(deps, "get_rate_limit_provider", build(self.rate_limiters, SpyRateLimiter))
+        # The API tests' autouse override would keep the real cached limiter out of these tests; these
+        # are about the cached providers, so the limiter has to be resolved through `deps` like the rest.
+        app.dependency_overrides.pop(deps.get_rate_limiter, None)
         # Settings are not a cached provider, so overriding them leaves the cache under test live.
         app.dependency_overrides[deps.get_app_settings] = lambda: Settings(
             _env_file=None, similarity_threshold=0.6
@@ -85,11 +105,11 @@ class Wiring:
 
     @property
     def constructions(self) -> int:
-        return len(self.embedders) + len(self.stores) + len(self.generators)
+        return len(self.embedders) + len(self.stores) + len(self.generators) + len(self.rate_limiters)
 
     @property
     def providers(self) -> list:
-        return [*self.embedders, *self.stores, *self.generators]
+        return [*self.embedders, *self.stores, *self.generators, *self.rate_limiters]
 
 
 def every_cache_is_empty() -> bool:
@@ -129,9 +149,15 @@ def test_a_warm_lambda_invocation_reuses_the_previous_providers(monkeypatch):
 
     assert first["statusCode"] == 200
     assert second["statusCode"] == 200
-    assert (len(wiring.embedders), len(wiring.stores), len(wiring.generators)) == (1, 1, 1)
-    assert [provider.close_calls for provider in wiring.providers] == [0, 0, 0]
+    assert (len(wiring.embedders), len(wiring.stores), len(wiring.generators), len(wiring.rate_limiters)) == (
+        1,
+        1,
+        1,
+        1,
+    )
+    assert [provider.close_calls for provider in wiring.providers] == [0, 0, 0, 0]
     assert len(wiring.stores[0].searches) == 2, "both invocations must have used the same vector store"
+    assert wiring.rate_limiters[0].calls == 2, "both invocations must have used the same rate limiter"
 
 
 # --- AC-1, AC-2, AC-3, AC-4, AC-6: shutdown releases the providers -------------------------
@@ -144,6 +170,7 @@ def test_shutdown_closes_every_cached_provider_and_empties_the_caches(monkeypatc
     wiring.embedders.clear()
     wiring.stores.clear()
     wiring.generators.clear()
+    wiring.rate_limiters.clear()
 
     with TestClient(app) as client:
         response = client.post("/chat", json=CHAT_BODY)
@@ -151,7 +178,7 @@ def test_shutdown_closes_every_cached_provider_and_empties_the_caches(monkeypatc
     # AC-4: the lifespan changes nothing about what a request returns.
     assert response.status_code == before_lifespan.status_code == 200
     assert response.json() == before_lifespan.json()
-    assert [provider.close_calls for provider in wiring.providers] == [1, 1, 1]
+    assert [provider.close_calls for provider in wiring.providers] == [1, 1, 1, 1]
     assert every_cache_is_empty()
 
 
