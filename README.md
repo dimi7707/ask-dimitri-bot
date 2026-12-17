@@ -229,6 +229,10 @@ importable when the repo root is on `sys.path`. Without `-p tests.fail_on_skip_p
 suites skip when the stack is down, which is what plain `make test` does. Coverage is reported
 only; nothing fails on its value.
 
+The provider, migration and `/chat` Postgres tests reset the two daily-limit tables and put the
+seeded cap back to 50 on the database they run against (`TEST_DATABASE_URL`, by default the `make up`
+one). Point it at a separate database if you keep a tuned cap or its usage history locally.
+
 ---
 
 ## Postman

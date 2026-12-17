@@ -177,7 +177,7 @@ them apart by the body key. Responses under the cap are unchanged
   concurrency in use.
 - **One extra round trip per request** (single statement, sub-10 ms in-region), including on the
   cold-start connection.
-- **During a database outage**, fail-open admits the request after at most about 6 s (AC-10) and the
+- **During a database outage**, fail-open admits the request after at most 9 s, three times `RATE_LIMIT_DB_TIMEOUT` (AC-10) and the
   classifier's Bedrock call runs before retrieval fails with 503: at most one cheap call per
   request, bounded by API Gateway throttling. Admissions during a counter failure are not bounded by
   the cap; that is the sanctioned exception to AC-2.
