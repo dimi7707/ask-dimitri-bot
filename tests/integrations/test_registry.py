@@ -6,6 +6,7 @@ from app.integrations._registry import resolve_provider
 from app.integrations.embeddings import factory as embeddings_factory
 from app.integrations.generation import factory as generation_factory
 from app.integrations.lifecycle import Closeable
+from app.integrations.rate_limit import factory as rate_limit_factory
 from app.integrations.vector_store import factory as vector_store_factory
 
 
@@ -22,7 +23,7 @@ def test_resolve_provider_raises_on_unknown_provider_name():
 
 # --- adb-002 3.x the release contract is a requirement, not a hope -------------------------
 
-# The registries behind the three *cached* API dependencies. Storage and document processing are
+# The registries behind the *cached* API dependencies. Storage and document processing are
 # absent on purpose: neither is an API dependency — both are reached only from `ingestion/`, which
 # builds its providers once at its entry point — so neither is ever held in a cache that has to
 # release it.
@@ -30,6 +31,7 @@ CACHED_PROVIDER_REGISTRIES = {
     "embedding": embeddings_factory.PROVIDERS,
     "generation": generation_factory.PROVIDERS,
     "vector store": vector_store_factory.PROVIDERS,
+    "rate limit": rate_limit_factory.PROVIDERS,
 }
 
 
@@ -69,7 +71,7 @@ def settings_pinned_to_defaults(monkeypatch):
     reason that has nothing to do with the release contract it exists to enforce — on one machine
     and not another. Same pinning the API tests use, and for the same stated reason.
     """
-    for module in (embeddings_factory, generation_factory, vector_store_factory):
+    for module in (embeddings_factory, generation_factory, vector_store_factory, rate_limit_factory):
         monkeypatch.setattr(module, "get_settings", lambda: Settings(_env_file=None))
 
 

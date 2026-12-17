@@ -6,6 +6,7 @@ public API, where a rename breaks an unrelated file.
 """
 
 from app.core.prompts import IN_SCOPE_LABEL, OUT_OF_SCOPE_LABEL, SYSTEM_PROMPT
+from app.integrations.rate_limit.base import QuotaDecision
 from app.integrations.vector_store.base import RetrievedChunk
 
 GENERATED_ANSWER = "Dimitri trabaja con Python, FastAPI y AWS."
@@ -54,6 +55,35 @@ class FakeGenerationProvider:
     @property
     def answer_calls(self) -> list[dict]:
         return [call for call in self.calls if call["system_prompt"] == SYSTEM_PROMPT]
+
+
+class FakeRateLimitProvider:
+    """An in-memory daily allowance: admits until `limit` questions were counted, then refuses.
+
+    `limit=None` never refuses, which is what every API test that is not about the limit wants. A
+    refusal does not count, like the real provider's. `error`, if set, is raised on every call, to
+    exercise fail-open. The fake has no way to give an allowance back, exactly like the Protocol.
+    """
+
+    def __init__(
+        self, *, limit: int | None = None, retry_after_seconds: int = 3600, error: BaseException | None = None
+    ):
+        self._limit = limit
+        self._retry_after_seconds = retry_after_seconds
+        self._error = error
+        self.calls = 0
+        self.count = 0
+
+    def consume_daily_question(self) -> QuotaDecision:
+        self.calls += 1
+        if self._error is not None:
+            raise self._error
+        allowed = self._limit is None or self.count < self._limit
+        if allowed:
+            self.count += 1
+        return QuotaDecision(allowed=allowed, retry_after_seconds=self._retry_after_seconds)
+
+    def close(self) -> None: ...
 
 
 class ClosingProvider:
