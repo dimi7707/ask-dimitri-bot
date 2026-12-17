@@ -93,7 +93,7 @@ Toca `chat.py` (con [[adb-004]] y [[adb-005]]). Añade una migración: si AWS-3 
 **Cambio respecto a la tabla «Decisiones de diseño»:** el tope diario deja de ser solo una env var. Pasa a vivir en una tabla de una sola fila (p. ej. `rate_limit_config`, con `CHECK (daily_limit > 0)`), para poder cambiarlo con un `UPDATE` directo en la base, sin redeploy ni tocar la configuración de Lambda.
 
 - **Fuente de verdad:** la fila en base. Cambiar el valor es un `UPDATE rate_limit_config SET daily_limit = <n>;`, no una migración (las migraciones son para esquema, no para datos operativos).
-- **`DAILY_QUESTION_LIMIT` (env var):** se conserva solo como valor por defecto. Es el valor inicial que siembra la migración y el de respaldo si la fila falta o la lectura falla (compatible con fail-open).
+- **`DAILY_QUESTION_LIMIT` (env var):** se conserva solo como valor por defecto. Es el valor inicial que siembra la migración y el de respaldo **solo si la fila falta**. Si la lectura o el incremento fallan, aplica fail-open: se admite la pregunta sin contarla (corregido el 2026-12-16 tras la revisión del spec: una sola sentencia cuenta y lee el tope, así que un fallo pierde ambos).
 - **Lectura:** el tope se obtiene en el mismo statement que incrementa el contador, sin un viaje extra a la base.
 - **Costo asumido:** hay dos fuentes de valor (env var y fila), por lo que el spec debe dejar claro cuál manda. El cambio en caliente no deja auditoría; es aceptable para el MVP.
 - **Sigue fuera de alcance:** panel o endpoint para ver o modificar el tope. Editar por SQL no lo contradice.

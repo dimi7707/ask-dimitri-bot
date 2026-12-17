@@ -47,17 +47,25 @@ Not open: the ticket (and its annex) already settled these; the plan builds on t
   provider fails afterwards. A 422 does not count.
 - **Where the cap lives:** a one-row table is the source of truth; `DAILY_QUESTION_LIMIT` (default
   50) is only the fallback.
-- **Store failure:** fail-open.
+- **Store failure:** fail-open. When the counter cannot be read or updated the request is admitted
+  **uncounted**; the env-var fallback applies only when the cap row is *absent*, never because a
+  read failed. (The single-statement design makes "read failed, use the env var" impossible: the
+  same statement counts and reads the cap, so a failure loses both. The annex wording was
+  reconciled to this.)
 
 ## Acceptance criteria
 
 `L` is the cap in force (AC-8). "Today" is the calendar day in `QUESTION_LIMIT_TIMEZONE`.
 
-- **AC-1** — WHEN a validated `/chat` request arrives and fewer than `L` questions have been counted
-  today, the system SHALL process it exactly as it did before this change and count it. The `L`-th
-  question of the day is processed.
-- **AC-2** *(invariant)* — The system SHALL NOT admit more than `L` questions in one day, however
-  many requests arrive concurrently and however many application instances serve them.
+- **AC-1** — WHILE the counter is available, WHEN a validated `/chat` request arrives and fewer
+  than `L` questions have been counted today, the system SHALL process it exactly as it did before
+  this change and count it. The `L`-th question of the day is processed.
+- **AC-2** *(invariant)* — WHILE the counter is available, the system SHALL NOT admit a request when
+  the number already counted today is at or above the cap in force at that moment, however many
+  requests arrive concurrently and however many application instances serve them. AC-10 is the one
+  sanctioned exception. Accepted limits, not violations: lowering the cap below the day's count
+  leaves earlier admissions standing (AC-8); changing the zone mid-day or clock skew of seconds
+  between instances at midnight can place a request on either side of the day boundary.
 - **AC-3** — WHEN a validated `/chat` request arrives and `L` questions have already been counted
   today, the system SHALL answer HTTP **429** with a body `{"answer": <text>}` written in the
   language of the question (`es` or `en`, as for the other canned answers), and a `Retry-After`
@@ -67,8 +75,8 @@ Not open: the ticket (and its annex) already settled these; the plan builds on t
   scope classifier, the embedder, the vector store search or the generator: **0** provider calls.
 - **AC-5** — IF a request fails validation (HTTP 422), THEN the system SHALL NOT count it, and a
   full counter SHALL NOT turn it into a 429.
-- **AC-6** — WHEN a request is rejected under AC-3, the system SHALL leave the count unchanged:
-  any number of rejections leaves it at `L`.
+- **AC-6** *(invariant)* — WHEN a request is rejected under AC-3, the system SHALL leave the count
+  unchanged: any number of rejections leaves it at `L`.
 - **AC-7** — WHEN the calendar day in the configured zone changes, the system SHALL start counting
   from 0: the first question of the new day is processed even if the previous day reached `L`.
 - **AC-8** — WHEN the stored cap is changed, the next `/chat` request SHALL be judged against the
@@ -76,13 +84,18 @@ Not open: the ticket (and its annex) already settled these; the plan builds on t
   admits exactly `L' − L` more questions that day; lowering it to or below the current count
   rejects the next request.
 - **AC-9** — WHERE the cap row is absent, the system SHALL use `DAILY_QUESTION_LIMIT` as `L`.
-- **AC-10** — IF the counter cannot be read or updated (database unreachable, table missing, any
-  error), THEN the system SHALL process the request as if under the cap and SHALL log the failure
-  at **ERROR** with its traceback, once per affected request.
-- **AC-11** — The system SHALL accept `DAILY_QUESTION_LIMIT` only as an integer of **1 or more**
-  (default **50**) and `QUESTION_LIMIT_TIMEZONE` only as a valid IANA zone name (default `UTC`),
-  and SHALL fail to start on any other value rather than fall back. The database SHALL reject a
-  stored cap of 0 or less.
+- **AC-10** — IF the counter cannot be consulted (database unreachable, table missing, any error
+  raised while consuming, or no answer within **3 seconds**, the default of
+  `RATE_LIMIT_DB_TIMEOUT`), THEN the system SHALL process the request as if under the cap,
+  uncounted, and SHALL log the failure at **ERROR** with its traceback, once per affected request.
+  The wait this adds is at most about twice that timeout (connect, then statement): **6 s** by
+  default. A misconfigured provider selector is a deployment error that fails like every other
+  selector in this repo and is outside this criterion.
+- **AC-11** *(invariant)* — The system SHALL accept `DAILY_QUESTION_LIMIT` only as an integer of **1
+  or more** (default **50**), `QUESTION_LIMIT_TIMEZONE` only as a valid IANA zone name (default
+  `UTC`) and `RATE_LIMIT_DB_TIMEOUT` only as a number greater than 0, and SHALL fail to start on any
+  other value rather than fall back. The database SHALL reject a stored cap of 0 or less and a
+  second cap row.
 - **AC-12** *(invariant)* — The system SHALL NOT store or log the text of a question as part of
   counting or rejecting it.
 - **AC-13** — WHEN a request is rejected under AC-3, the system SHALL emit the per-request
@@ -90,8 +103,11 @@ Not open: the ticket (and its annex) already settled these; the plan builds on t
   `language`, and SHALL carry no other text.
 - **AC-14** — The migration SHALL create the counter and cap tables on upgrade and remove them on
   downgrade, leaving the schema as it was before; no existing table changes.
-- **AC-15** — The system SHALL leave every other route, and every response to a request under the
-  cap, unchanged.
+- **AC-15** — The system SHALL leave every other route, every response to a request under the cap,
+  and the HTTP 429 that adb-004 returns for a throttling provider (body `{"detail": …}`, no
+  `Retry-After`) unchanged.
+- **AC-16** — WHEN a request has been admitted and counted, the system SHALL keep it counted even
+  if a provider then fails: the count never goes back down.
 
 ## Open questions
 

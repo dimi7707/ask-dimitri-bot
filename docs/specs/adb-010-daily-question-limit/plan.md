@@ -62,6 +62,14 @@ not an outage; AC-10 says "any error") and logging it at ERROR with `logger.exce
 (`OperationalError`, pool `TimeoutError`) to `ProviderUnavailableError`, like the vector store; the
 service does not depend on that translation. The route cannot reach fail-open any other way.
 
+The wait is bounded, because a black-holed database would otherwise hold every request past
+Lambda's 30 s: the provider's engine gets `connect_timeout` and `pool_timeout` of
+`RATE_LIMIT_DB_TIMEOUT` (default 3 s, rounded up to whole seconds for libpq) and a server-side
+`statement_timeout` of the same value, so the worst case added to one request is about twice it
+(**6 s**, AC-10). `get_rate_limiter` resolves before `check_daily_limit` runs, but building the
+provider only creates a lazy engine; an unknown `RATE_LIMIT_PROVIDER` raises there and is a
+deployment error like every other selector (AC-10 says so).
+
 ### The rejection is a normal exit of `chat()`
 
 `chat()` gains a `response: Response` parameter. The limit check is the first thing after the
@@ -100,7 +108,7 @@ Direction assumed (the repo documents none beyond "no SDKs outside `app/integrat
 
 | Layer | File | Change |
 |---|---|---|
-| core | `app/core/config.py` | `daily_question_limit: int = Field(default=50, ge=1)`, `question_limit_timezone: str = "UTC"` (validated with `ZoneInfo`), `rate_limit_provider: str = "postgres"` |
+| core | `app/core/config.py` | `daily_question_limit: int = Field(default=50, ge=1)`, `question_limit_timezone: str = "UTC"` (validated with `ZoneInfo`), `rate_limit_provider: str = "postgres"`, `rate_limit_db_timeout: float = Field(default=3, gt=0)`; the zone validator turns `ZoneInfoNotFoundError` (a `KeyError`) and `ValueError` into a `ValueError`, so a bad value surfaces as pydantic's `ValidationError` |
 | core | `app/core/prompts.py` | `RATE_LIMIT_ANSWER = {"es": …, "en": …}` |
 | models | `app/models/rate_limit.py` (new) | `QuestionLimitConfig`, `DailyQuestionCount` |
 | integrations | `app/integrations/rate_limit/{base,factory,postgres_provider}.py` (new) | Protocol, registry, provider with `close()` and an injectable clock |
@@ -109,25 +117,31 @@ Direction assumed (the repo documents none beyond "no SDKs outside `app/integrat
 | api | `app/api/deps.py` | cached `get_rate_limiter`, added to `_CACHED_PROVIDER_DEPENDENCIES` |
 | api | `app/api/routes/chat.py` | first-step check, 429 exit |
 | db | `alembic/versions/<rev>_create_rate_limit_tables.py`, `alembic/env.py` | tables + seed; model import |
-| deps / docs | `pyproject.toml`, `uv.lock`, `.env.example`, `README.md`, `openspec/specs/rag-chat-api/spec.md` | `tzdata`; new variables and the `UPDATE` recipe; "Daily question limit" requirement, and the 429 in "Provider failure responses" noted as having a second, distinct origin |
+| deps / docs | `pyproject.toml`, `uv.lock`, `.env.example`, `README.md`, `openspec/specs/rag-chat-api/spec.md` | `tzdata`; four new variables and the `UPDATE` recipe; a "Daily question limit" requirement with its own header rule, and the "Provider failure responses" clause *"a 429 SHALL carry no `Retry-After` header"* (line 25) scoped to provider-failure 429s |
 
 **API contract.** Rejection: `429`, header `Retry-After: <int>`, body `{"answer": "<es|en text>"}`
 (no `detail`, no `debug_context`). adb-004's provider 429 keeps `{"detail": …}` and no
-`Retry-After`; clients tell them apart by the body key. Responses under the cap are unchanged
+`Retry-After` (AC-15, now pinned by a test, since none asserted the header's absence); clients tell
+them apart by the body key. Responses under the cap are unchanged
 (AC-15).
 
 ## Invariant → enforcement
 
 | AC | Invariant | Chokepoint | Proof |
 |---|---|---|---|
-| AC-2 | never more than `L` admitted per day | the single `INSERT … ON CONFLICT … WHERE count < limit` in `PostgresRateLimitProvider.consume_daily_question` | `tests/integrations/rate_limit/test_postgres_provider.py`: 20 threads against real Postgres with `L=5` → exactly 5 admitted, stored count 5; and a statement-counting test (SQLAlchemy `before_cursor_execute`) asserting exactly **1** statement per call, so a read-then-write cannot be introduced |
+| AC-2 | never admit at or above the cap in force, while the counter is available | the single `INSERT … ON CONFLICT … WHERE count < limit` in `PostgresRateLimitProvider.consume_daily_question` | `tests/integrations/rate_limit/test_postgres_provider.py`: 20 threads against real Postgres with `L=5`, on a pool of at least 20 connections so the threads truly overlap → exactly 5 admitted, stored count 5; and a statement-counting test (SQLAlchemy `before_cursor_execute`) asserting exactly **1** statement per call, so a read-then-write cannot be introduced |
 | AC-4 | 0 provider calls on rejection | the early return in `chat()` placed before the classifier stage | `tests/api/test_chat_rate_limit.py`: classifier/embedder/vector-store/generator fakes that raise on any call, plus assertion of empty call lists, with a full limiter |
-| AC-12 | question text never stored or logged by the limiter | `consume_daily_question()` takes no argument; the only log site is `check_daily_limit` | `tests/services/test_question_limit.py`: the fail-open record, captured with a distinctive question, contains neither it nor any prefix of it; `test_log_call_sites.py` lists the new site |
+| AC-6 | a rejection leaves the count unchanged | the same statement: its `WHERE` makes the `UPDATE` a no-op | `test_postgres_provider.py`: 50 rejections leave the count at `L` |
+| AC-11 | invalid values never start; the cap row is `>= 1` and unique | `Settings` field validators for the env values; the `CHECK` constraints and the `id` pin on `question_limit_config` for the row | `tests/core/test_config.py`; `tests/migrations/test_rate_limit_migration.py` (0 and a second row rejected) |
+| AC-12 | question text never stored or logged by the limiter | `consume_daily_question()` takes no argument; the only log site is `check_daily_limit` | `tests/api/test_chat_rate_limit.py`: with a distinctive question, every captured record on the rejection path and on the fail-open path omits it; the migration test asserts the new tables have no text column; `test_log_call_sites.py` lists the new site |
 
 ## Gates this change adds
 
 - **Registry release gate extended** (`tests/integrations/test_registry.py`): `"rate limit"` joins
-  `CACHED_PROVIDER_REGISTRIES`, and the count tripwire now expects 4. *Rejects:* a rate-limit
+  `CACHED_PROVIDER_REGISTRIES` in the same task that adds the dependency to
+  `_CACHED_PROVIDER_DEPENDENCIES` (the tripwire compares the two lengths, so adding one side alone
+  turns it red), and the rate-limit factory module joins the settings-pinning fixture so the gate
+  never reads a developer's `.env`. *Rejects:* a rate-limit
   provider with no `close()`, or a fifth cached dependency not registered. *Passes:* a `close()`
   that releases nothing, and swapping which registry maps to which dependency (the gate's existing,
   documented limit).
@@ -156,9 +170,10 @@ Direction assumed (the repo documents none beyond "no SDKs outside `app/integrat
   `max_connections` headroom should be checked against the Lambda concurrency in use.
 - **One extra round trip per request** (single statement, sub-10 ms in-region), including on the
   cold-start connection.
-- **During a database outage**, fail-open admits the request and the classifier's Bedrock call runs
-  before retrieval fails with 503: at most one cheap call per request, bounded by API Gateway
-  throttling. Accepted.
+- **During a database outage**, fail-open admits the request after at most about 6 s (AC-10) and the
+  classifier's Bedrock call runs before retrieval fails with 503: at most one cheap call per
+  request, bounded by API Gateway throttling. Admissions during a counter failure are not bounded by
+  the cap; that is the sanctioned exception to AC-2.
 - **Changing `QUESTION_LIMIT_TIMEZONE` mid-day** can start a fresh day key and grant one extra
   allowance once. Accepted; document it next to the variable.
 - **Clock skew between containers** near midnight can place a request on either side. Accepted; the
