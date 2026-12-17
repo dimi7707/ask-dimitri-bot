@@ -30,7 +30,7 @@ class RateLimitProvider(Protocol):
 ```
 
 `consume_daily_question` takes **no arguments**: the provider cannot receive the question, which is
-how AC-12 is made structural rather than promised. *Rejected:* a counter module in `app/services/`
+how AC-12 is made hard to break rather than merely promised (a Protocol cannot enforce a signature; the guarantee is that the one call site passes nothing). *Rejected:* a counter module in `app/services/`
 talking to SQLAlchemy directly (breaks "storage lives behind `app/integrations/`"); passing the
 question or a client id "for later per-IP use" (a parameter that exists only to be misused).
 
@@ -63,10 +63,13 @@ not an outage; AC-10 says "any error") and logging it at ERROR with `logger.exce
 service does not depend on that translation. The route cannot reach fail-open any other way.
 
 The wait is bounded, because a black-holed database would otherwise hold every request past
-Lambda's 30 s: the provider's engine gets `connect_timeout` and `pool_timeout` of
-`RATE_LIMIT_DB_TIMEOUT` (default 3 s, rounded up to whole seconds for libpq) and a server-side
-`statement_timeout` of the same value, so the worst case added to one request is about twice it
-(**6 s**, AC-10). `get_rate_limiter` resolves before `check_daily_limit` runs, but building the
+Lambda's 30 s. With `T = RATE_LIMIT_DB_TIMEOUT` (default 3 s) the provider's engine gets three
+bounds, one per phase: `pool_timeout = T` (waiting for the one pooled connection), libpq
+`connect_timeout = ceil(T)` (connecting), and for the statement both a server-side
+`statement_timeout = ceil(T·1000)` ms *and* a client-side libpq `tcp_user_timeout` of the same
+value, because the server-side one cannot fire when packets never arrive (a frozen Lambda's stale
+pooled connection). Worst case added to one request: **3T = 9 s** (AC-10). `tcp_user_timeout` is
+honored on Linux, which is Lambda; elsewhere it is a no-op and only the server-side bound applies. `get_rate_limiter` resolves before `check_daily_limit` runs, but building the
 provider only creates a lazy engine; an unknown `RATE_LIMIT_PROVIDER` raises there and is a
 deployment error like every other selector (AC-10 says so).
 
@@ -85,7 +88,8 @@ the body. 422 never reaches the handler (FastAPI validates first), which is what
 
 ### The cap is a one-row table, the env var is the fallback
 
-`question_limit_config(id boolean PRIMARY KEY DEFAULT true CHECK (id), daily_limit integer NOT NULL
+`question_limit_config` (the ticket's example called it `rate_limit_config`)
+`(id boolean PRIMARY KEY DEFAULT true CHECK (id), daily_limit integer NOT NULL
 CHECK (daily_limit > 0))` — `id` pinned to `true` makes a second row impossible. The migration
 inserts `50` (spec OQ-1). The operator changes it with
 `UPDATE question_limit_config SET daily_limit = 100;`. `daily_question_count(day date PRIMARY KEY,
@@ -96,7 +100,9 @@ autogenerate does not propose dropping them.
 ### Retry-After from the clock and the zone
 
 `retry_after_seconds = ceil((next_local_midnight_as_utc − now_utc).total_seconds())`, clamped to at
-least 1. Both operands are converted to UTC first: subtracting two aware datetimes that share a
+least 1. A normal day is 86 400 s and a 25-hour day exactly 90 000 s (AC-3's ceiling, with no
+slack). Where DST begins at midnight the local midnight does not exist; the next day then starts at
+its first valid instant (01:00 local), which the UTC conversion yields, and a test pins it. Both operands are converted to UTC first: subtracting two aware datetimes that share a
 `ZoneInfo` does wall-clock arithmetic and would be an hour wrong on a DST day. `tzdata` becomes a
 **direct** dependency (`pyproject.toml`): `zoneinfo` needs it where the OS has no zone database, and
 it is today only a transitive one.
@@ -108,7 +114,7 @@ Direction assumed (the repo documents none beyond "no SDKs outside `app/integrat
 
 | Layer | File | Change |
 |---|---|---|
-| core | `app/core/config.py` | `daily_question_limit: int = Field(default=50, ge=1)`, `question_limit_timezone: str = "UTC"` (validated with `ZoneInfo`), `rate_limit_provider: str = "postgres"`, `rate_limit_db_timeout: float = Field(default=3, gt=0)`; the zone validator turns `ZoneInfoNotFoundError` (a `KeyError`) and `ValueError` into a `ValueError`, so a bad value surfaces as pydantic's `ValidationError` |
+| core | `app/core/config.py` | `daily_question_limit: int = Field(default=50, ge=1)`, `question_limit_timezone: str = "UTC"` (validated with `ZoneInfo`), `rate_limit_provider: str = "postgres"`, `rate_limit_db_timeout: float = Field(default=3, ge=0.1, le=10)`; the zone validator turns `ZoneInfoNotFoundError` (a `KeyError`), `ValueError` and `OSError` (`ZoneInfo("America")` raises `IsADirectoryError`) into a `ValueError`, so a bad value surfaces as pydantic's `ValidationError`. Any name `zoneinfo` resolves is accepted, aliases such as `utc` included |
 | core | `app/core/prompts.py` | `RATE_LIMIT_ANSWER = {"es": …, "en": …}` |
 | models | `app/models/rate_limit.py` (new) | `QuestionLimitConfig`, `DailyQuestionCount` |
 | integrations | `app/integrations/rate_limit/{base,factory,postgres_provider}.py` (new) | Protocol, registry, provider with `close()` and an injectable clock |
@@ -117,7 +123,7 @@ Direction assumed (the repo documents none beyond "no SDKs outside `app/integrat
 | api | `app/api/deps.py` | cached `get_rate_limiter`, added to `_CACHED_PROVIDER_DEPENDENCIES` |
 | api | `app/api/routes/chat.py` | first-step check, 429 exit |
 | db | `alembic/versions/<rev>_create_rate_limit_tables.py`, `alembic/env.py` | tables + seed; model import |
-| deps / docs | `pyproject.toml`, `uv.lock`, `.env.example`, `README.md`, `openspec/specs/rag-chat-api/spec.md` | `tzdata`; four new variables and the `UPDATE` recipe; a "Daily question limit" requirement with its own header rule, and the "Provider failure responses" clause *"a 429 SHALL carry no `Retry-After` header"* (line 25) scoped to provider-failure 429s |
+| deps / docs | `pyproject.toml`, `uv.lock`, `.env.example`, `README.md`, `openspec/specs/rag-chat-api/spec.md` | `tzdata`; four new variables and the `UPDATE` recipe; a "Daily question limit" requirement with its own header rule, the "Provider failure responses" clause *"a 429 SHALL carry no `Retry-After` header"* (line 25) scoped to provider-failure 429s, and the "Chat endpoint contract" scenario (line 14, "valid question → 200") scoped to questions under the cap |
 
 **API contract.** Rejection: `429`, header `Retry-After: <int>`, body `{"answer": "<es|en text>"}`
 (no `detail`, no `debug_context`). adb-004's provider 429 keeps `{"detail": …}` and no
@@ -133,7 +139,7 @@ them apart by the body key. Responses under the cap are unchanged
 | AC-4 | 0 provider calls on rejection | the early return in `chat()` placed before the classifier stage | `tests/api/test_chat_rate_limit.py`: classifier/embedder/vector-store/generator fakes that raise on any call, plus assertion of empty call lists, with a full limiter |
 | AC-6 | a rejection leaves the count unchanged | the same statement: its `WHERE` makes the `UPDATE` a no-op | `test_postgres_provider.py`: 50 rejections leave the count at `L` |
 | AC-11 | invalid values never start; the cap row is `>= 1` and unique | `Settings` field validators for the env values; the `CHECK` constraints and the `id` pin on `question_limit_config` for the row | `tests/core/test_config.py`; `tests/migrations/test_rate_limit_migration.py` (0 and a second row rejected) |
-| AC-12 | question text never stored or logged by the limiter | `consume_daily_question()` takes no argument; the only log site is `check_daily_limit` | `tests/api/test_chat_rate_limit.py`: with a distinctive question, every captured record on the rejection path and on the fail-open path omits it; the migration test asserts the new tables have no text column; `test_log_call_sites.py` lists the new site |
+| AC-12 | question text never stored or logged by the limiter | `consume_daily_question()` takes no argument (a Protocol cannot enforce signatures; the guarantee is that the one call site passes none); the only log site is `check_daily_limit` | `tests/api/test_chat_rate_limit.py`: with a distinctive question, every captured record on the rejection path and on the fail-open path omits it; the migration test asserts the new tables have no text column; `test_log_call_sites.py` lists the new site |
 
 ## Gates this change adds
 
@@ -166,8 +172,9 @@ them apart by the body key. Responses under the cap are unchanged
 - **Applying the code before the migration silently turns the cap off** (the fail-open masks a
   missing table). Mitigated by rollout order and by AC-10's ERROR log on every affected request;
   not alarmed on, which is a follow-up.
-- **One extra pooled connection per warm container** (OQ-4), `DB_POOL_SIZE`-sized. Aurora
-  `max_connections` headroom should be checked against the Lambda concurrency in use.
+- **Exactly one extra connection per warm container** (OQ-4: the counter's own pool is fixed at
+  size 1, no overflow). Aurora `max_connections` headroom should be checked against the Lambda
+  concurrency in use.
 - **One extra round trip per request** (single statement, sub-10 ms in-region), including on the
   cold-start connection.
 - **During a database outage**, fail-open admits the request after at most about 6 s (AC-10) and the

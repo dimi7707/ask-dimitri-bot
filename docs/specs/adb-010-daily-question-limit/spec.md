@@ -45,6 +45,8 @@ Not open: the ticket (and its annex) already settled these; the plan builds on t
 - **Window:** the calendar day in `QUESTION_LIMIT_TIMEZONE` (default `UTC`).
 - **What counts:** every request that passed validation and was admitted for processing, even if a
   provider fails afterwards. A 422 does not count.
+- **Naming:** the ticket's annex example `rate_limit_config` is implemented as
+  `question_limit_config`; the operator's `UPDATE` targets that name (plan, README).
 - **Where the cap lives:** a one-row table is the source of truth; `DAILY_QUESTION_LIMIT` (default
   50) is only the fallback.
 - **Store failure:** fail-open. When the counter cannot be read or updated the request is admitted
@@ -76,7 +78,7 @@ Not open: the ticket (and its annex) already settled these; the plan builds on t
 - **AC-5** — IF a request fails validation (HTTP 422), THEN the system SHALL NOT count it, and a
   full counter SHALL NOT turn it into a 429.
 - **AC-6** *(invariant)* — WHEN a request is rejected under AC-3, the system SHALL leave the count
-  unchanged: any number of rejections leaves it at `L`.
+  unchanged: any number of rejections leaves it exactly where it was.
 - **AC-7** — WHEN the calendar day in the configured zone changes, the system SHALL start counting
   from 0: the first question of the new day is processed even if the previous day reached `L`.
 - **AC-8** — WHEN the stored cap is changed, the next `/chat` request SHALL be judged against the
@@ -86,14 +88,14 @@ Not open: the ticket (and its annex) already settled these; the plan builds on t
 - **AC-9** — WHERE the cap row is absent, the system SHALL use `DAILY_QUESTION_LIMIT` as `L`.
 - **AC-10** — IF the counter cannot be consulted (database unreachable, table missing, any error
   raised while consuming, or no answer within **3 seconds**, the default of
-  `RATE_LIMIT_DB_TIMEOUT`), THEN the system SHALL process the request as if under the cap,
+  `RATE_LIMIT_DB_TIMEOUT`, in each of the up-to-three phases: waiting for a pooled connection,
+  connecting, and running the statement), THEN the system SHALL process the request as if under the cap,
   uncounted, and SHALL log the failure at **ERROR** with its traceback, once per affected request.
-  The wait this adds is at most about twice that timeout (connect, then statement): **6 s** by
-  default. A misconfigured provider selector is a deployment error that fails like every other
+  The wait this adds is at most three times that timeout: **9 s** by default. A misconfigured provider selector is a deployment error that fails like every other
   selector in this repo and is outside this criterion.
 - **AC-11** *(invariant)* — The system SHALL accept `DAILY_QUESTION_LIMIT` only as an integer of **1
   or more** (default **50**), `QUESTION_LIMIT_TIMEZONE` only as a valid IANA zone name (default
-  `UTC`) and `RATE_LIMIT_DB_TIMEOUT` only as a number greater than 0, and SHALL fail to start on any
+  `UTC`) and `RATE_LIMIT_DB_TIMEOUT` only as a number from **0.1 to 10** seconds, and SHALL fail to start on any
   other value rather than fall back. The database SHALL reject a stored cap of 0 or less and a
   second cap row.
 - **AC-12** *(invariant)* — The system SHALL NOT store or log the text of a question as part of
@@ -101,13 +103,14 @@ Not open: the ticket (and its annex) already settled these; the plan builds on t
 - **AC-13** — WHEN a request is rejected under AC-3, the system SHALL emit the per-request
   `chat_request` summary (adb-005) with `answered_by` equal to `rate_limit` and the question's
   `language`, and SHALL carry no other text.
-- **AC-14** — The migration SHALL create the counter and cap tables on upgrade and remove them on
-  downgrade, leaving the schema as it was before; no existing table changes.
-- **AC-15** — The system SHALL leave every other route, every response to a request under the cap,
-  and the HTTP 429 that adb-004 returns for a throttling provider (body `{"detail": …}`, no
-  `Retry-After`) unchanged.
-- **AC-16** — WHEN a request has been admitted and counted, the system SHALL keep it counted even
-  if a provider then fails: the count never goes back down.
+- **AC-14** — The schema change SHALL be applicable and reversible without altering any existing
+  table or its data: after applying it and then reverting it, the schema equals what it was before.
+- **AC-15** — The system SHALL leave the behavior of every other route, every response to a request
+  under the cap, and the HTTP 429 that adb-004 returns for a throttling provider (body
+  `{"detail": …}`, no `Retry-After`) unchanged. The OpenAPI document, when the docs are enabled,
+  gains the new 429 response and is the one intended difference.
+- **AC-16** — WHEN a request has been admitted and counted, the system SHALL keep it counted for
+  the rest of that day even if a provider then fails: within a day the count never goes down.
 
 ## Open questions
 
@@ -159,9 +162,10 @@ connections each warm container holds against Aurora's `max_connections` (the ve
 plus the counter's). Sharing the vector store's engine would avoid it but would couple two
 provider domains.
 
-**Decision: its own provider, engine and pool, sized like the vector store's** (`DB_POOL_SIZE`,
-`DB_MAX_OVERFLOW`). The cost is one extra connection per warm container, recorded as a risk in
-`plan.md`. *Rejected:* sharing the vector store's engine — couples two provider domains and breaks
+**Decision: its own provider, engine and pool, of fixed size 1 with no overflow**, not tied to
+`DB_POOL_SIZE` / `DB_MAX_OVERFLOW`. One counter statement is a few milliseconds, so a single
+connection serves a runtime far busier than Lambda's one-request-per-container. The cost is exactly
+one extra connection per warm container, recorded as a risk in `plan.md`. *Rejected:* sharing the vector store's engine — couples two provider domains and breaks
 "one provider, one resource, one `close()`".
 
 ## Constraints from the repo's own rules

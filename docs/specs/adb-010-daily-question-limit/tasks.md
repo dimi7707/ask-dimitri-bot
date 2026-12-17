@@ -16,13 +16,14 @@ to exist, and be applied, before the code that reads it ships.
 
 - [ ] 2.1 Add `tzdata` as a direct dependency (`pyproject.toml`, `uv.lock`) — plan, Decisions
 - [ ] 2.2 Add `daily_question_limit` (`Field(default=50, ge=1)`), `question_limit_timezone`
-      (default `UTC`; the validator converts `ZoneInfoNotFoundError` and `ValueError` into a
+      (default `UTC`; the validator converts `ZoneInfoNotFoundError` and `ValueError` and `OSError` into a
       `ValueError`), `rate_limit_provider` (`postgres`) and `rate_limit_db_timeout`
-      (`Field(default=3, gt=0)`) to `Settings`, with a comment explaining that the stored row wins
+      (`Field(default=3, ge=0.1, le=10)`) to `Settings`, with a comment explaining that the stored row wins
       and this is the fallback when the row is absent — **AC-9, AC-10, AC-11**, `app/core/config.py`
 - [ ] 2.3 Tests in `tests/core/test_config.py`, each asserting pydantic's `ValidationError`: `0`,
-      `-1`, `abc` and `1.5` rejected for the limit; `Nowhere/Land`, `""` and `../etc/passwd`
-      rejected for the zone; `0` and `-1` rejected for the timeout; `America/Bogota` accepted;
+      `-1`, `abc` and `1.5` rejected for the limit; `Nowhere/Land`, `""`, `America` (a directory)
+      and `../etc/passwd` rejected for the zone; `0`, `0.05`, `11` and `inf` rejected for the
+      timeout; `America/Bogota` accepted;
       defaults are 50, `UTC` and 3 — **AC-11**
 
 ## 3. Schema (infrastructure the plan assumes)
@@ -33,7 +34,9 @@ to exist, and be applied, before the code that reads it ships.
       (`CHECK (id)`, `CHECK (daily_limit > 0)`, `CHECK (count >= 0)`), insert the literal `50` as a
       named module constant, and a `downgrade()` that drops both — **AC-14**
 - [ ] 3.3 `tests/migrations/test_rate_limit_migration.py` (skips like the pgvector tests when
-      Postgres is down): downgrade to the previous revision then `upgrade head` in a `finally`; the
+      Postgres is down; targets `TEST_DATABASE_URL`, default port 55432, like the existing provider
+      tests, passed to alembic by setting `DATABASE_URL` and clearing the `get_settings` cache;
+      "schema equal" is a `sqlalchemy.inspect` comparison of tables, columns and constraints): downgrade to the previous revision then `upgrade head` in a `finally`; the
       seed row is `50`; inserting `daily_limit = 0` and a second config row are both rejected; the
       schema after the round trip equals the schema before; neither new table has a text column —
       **AC-14, AC-11, AC-12**
@@ -47,12 +50,14 @@ to exist, and be applied, before the code that reads it ships.
 - [ ] 4.2 `app/integrations/rate_limit/postgres_provider.py`: own engine sized from the caller, the
       single atomic statement, injectable clock, zone-aware day key, `retry_after_seconds` computed
       in UTC and clamped to 1 or more, `close()` that disposes the engine, outage errors translated
-      to `ProviderUnavailableError`, and the engine's `connect_timeout`, `pool_timeout` and
-      server-side `statement_timeout` taken from `rate_limit_db_timeout` —
+      to `ProviderUnavailableError`, and the engine's `pool_timeout`, libpq `connect_timeout`, server-side
+      `statement_timeout` and client-side `tcp_user_timeout` taken from `rate_limit_db_timeout`;
+      pool size and overflow are constructor arguments (the factory passes 1 and 0, OQ-4) —
       **AC-2, AC-3, AC-6, AC-7, AC-8, AC-9, AC-10**
 - [ ] 4.3 `app/integrations/rate_limit/factory.py` with `PROVIDERS = {"postgres": …}` and
       `get_rate_limit_provider`, mirroring the vector store factory (uncached, reads
-      `database_url`, pool sizing, zone and fallback limit from `Settings`)
+      `database_url`, zone, fallback limit and timeout from `Settings`; pool fixed at size 1, no
+      overflow)
 - [ ] 4.4 `tests/integrations/rate_limit/test_postgres_provider.py` (real Postgres, tables emptied
       and the config row restored by a fixture):
       - the `L`-th call is admitted, the `L+1`-th is not — **AC-1, AC-3**
@@ -60,6 +65,13 @@ to exist, and be applied, before the code that reads it ships.
         overlap: exactly 5 admitted, stored count 5 — **AC-2**
       - another connection holds `LOCK TABLE daily_question_count IN ACCESS EXCLUSIVE MODE`, the
         provider (timeout 0.5 s) raises within 2 s instead of blocking — **AC-10**
+      - pointed at a non-routable address (`10.255.255.1`), a provider with timeout 0.5 s raises
+        within 3 s (the connect phase) — **AC-10**
+      - the engine's connect arguments carry `connect_timeout`, `statement_timeout` and
+        `tcp_user_timeout` derived from the setting (the stale-connection case itself cannot be
+        reproduced in a test) — **AC-10**
+      - at 00:00 in a zone whose DST starts at midnight (`America/Havana`), `retry_after_seconds`
+        is at least 1 and at most 90 000 — **AC-3**
       - exactly one SQL statement executed per call — **AC-2**
       - 50 rejections leave the count at `L`; raising the cap by 1 then admits exactly one more —
         **AC-6, AC-8**
@@ -87,11 +99,12 @@ to exist, and be applied, before the code that reads it ships.
 
 ## 6. Thin slice: `/chat` rejects at the cap
 
-- [ ] 6.1 Add `FakeRateLimitProvider` (in-memory, configurable cap, records calls) to
-      `tests/api/fakes.py`, and an autouse permissive override of the new dependency in
+- [ ] 6.1 Create `deps.get_rate_limiter` (cached, **not yet** in the release tuple and not yet used
+      by the route), add `FakeRateLimitProvider` (in-memory, configurable cap, records calls) to
+      `tests/api/fakes.py`, and an autouse permissive override of that dependency in
       `tests/api/conftest.py`, **before** touching the route, so no existing API test reaches a
       database
-- [ ] 6.2 `deps.get_rate_limiter` (cached) added to `_CACHED_PROVIDER_DEPENDENCIES`, **in the same
+- [ ] 6.2 `deps.get_rate_limiter` added to `_CACHED_PROVIDER_DEPENDENCIES`, **in the same
       commit** as: `"rate limit"` in `CACHED_PROVIDER_REGISTRIES` and the rate-limit factory module in
       the settings-pinning fixture (`tests/integrations/test_registry.py`); and the rewrite of
       `tests/api/test_deps.py` (`cache_a_double_in_every_dependency`, the `[1, 1, 1]` / `[0, 0, 0]`
@@ -114,7 +127,6 @@ to exist, and be applied, before the code that reads it ships.
       - the `chat_request` record has `answered_by=rate_limit` and `language`, and carries no other
         text — **AC-13**
       - the limiter raising yields a normal 200 plus the ERROR record — **AC-10**
-      - the classifier raising after an admitted request leaves the fake's count at 1 — **AC-16**
       - with a distinctive question, every record captured on the rejection path and on the
         fail-open path omits it — **AC-12**
       - adb-004's provider-throttling 429 keeps `{"detail": …}` and carries no `Retry-After`
@@ -128,7 +140,9 @@ to exist, and be applied, before the code that reads it ships.
 
 - [ ] 7.1 One test in `tests/api/` (Postgres required) that drives `/chat` with the real provider
       and fake AI providers: the cap row set to 2, three requests, third is a 429, then
-      `UPDATE`-ing the row to 3 admits one more with no restart — **AC-2, AC-8**
+      `UPDATE`-ing the row to 3 admits one more with no restart — **AC-2, AC-8**; and a separate
+      case where the classifier fake raises after admission: the stored count is 1 afterwards
+      (the real provider, since a fake with no refund method could never fail this) — **AC-16**
 - [ ] 7.2 In `tests/api/test_lifespan.py`, a test that builds the rate-limit provider through the
       real `deps.get_rate_limiter` (not the autouse override of 6.1; that test clears it) and
       asserts shutdown closes it exactly once — **adb-011 contract**
@@ -141,7 +155,8 @@ to exist, and be applied, before the code that reads it ships.
 - [ ] 8.2 `README.md`: the four new variables, the `UPDATE question_limit_config SET daily_limit = <n>;`
       recipe, and the rollout order (migrate first, then deploy)
 - [ ] 8.3 `openspec/specs/rag-chat-api/spec.md`: add the "Daily question limit" requirement (its
-      429 *does* carry `Retry-After`), and scope the clause in "Provider failure responses" that "a
+      429 *does* carry `Retry-After`), scope the "Chat endpoint contract" scenario (line 14, a valid
+      question yields 200) to questions under the cap, and scope the clause in "Provider failure responses" that "a
       429 SHALL carry no `Retry-After` header" to provider-failure 429s, so the two requirements do
       not contradict each other
 
@@ -183,10 +198,10 @@ restored).
 | AC-7 | 4.2 | `test_postgres_provider.py` (injected clock across local midnight) |
 | AC-8 | 4.2, 7.1 | `test_postgres_provider.py` (raise and lower the cap); `tests/api` end-to-end test (no restart) |
 | AC-9 | 2.2, 4.2 | `test_postgres_provider.py` (row deleted, fallback applies) |
-| AC-10 | 4.2, 5.1, 5.3, 6.5 | `test_question_limit.py` (three error kinds yield `None` and an ERROR record); `test_postgres_provider.py` (table lock: raises within the timeout); `test_chat_rate_limit.py` (200 on failure) |
+| AC-10 | 4.2, 5.1, 5.3, 6.5 | `test_question_limit.py` (three error kinds yield `None` and an ERROR record); `test_postgres_provider.py` (table lock and non-routable address: raise within the timeout; connect arguments); `test_chat_rate_limit.py` (200 on failure) |
 | AC-11 | 2.2, 2.3, 3.3 | `test_config.py` (`ValidationError` on invalid values); `test_rate_limit_migration.py` (`CHECK` rejects 0, a second row rejected) |
 | AC-12 | 3.3, 4.1, 5.1, 6.5 | `test_chat_rate_limit.py` (no record on either path contains the question); `test_rate_limit_migration.py` (no text column); `test_log_call_sites.py` (one listed site) |
 | AC-13 | 6.3, 6.4 | `test_chat_rate_limit.py` (`answered_by=rate_limit`, `language`, no other text) |
 | AC-14 | 3.2, 3.3, 9.3 | `test_rate_limit_migration.py` (round trip, schema equal) |
 | AC-15 | 6.4, 6.5 | `test_chat_rate_limit.py` (200 body unchanged; provider 429 keeps `detail`, no `Retry-After`); existing `tests/api` suite; `/health` test |
-| AC-16 | 6.5 | `test_chat_rate_limit.py` (classifier raises after admission, count stays at 1) |
+| AC-16 | 7.1 | `tests/api` end-to-end test (real provider; classifier raises after admission, stored count is 1) |
