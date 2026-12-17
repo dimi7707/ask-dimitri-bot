@@ -56,7 +56,16 @@ def engine(monkeypatch):
 
 
 def _alembic_config() -> Config:
-    return Config(str(REPO_ROOT / "alembic.ini"))
+    """Built without `alembic.ini` on purpose.
+
+    `alembic/env.py` calls `logging.config.fileConfig` whenever the config has a file, which disables
+    every existing logger, `app.*` included, for the rest of the process: the logging tests that run
+    after this module would capture nothing. With no file, env.py skips it, and the one setting alembic
+    needs from the ini, where the scripts live, is set directly.
+    """
+    config = Config()
+    config.set_main_option("script_location", str(REPO_ROOT / "alembic"))
+    return config
 
 
 def _schema(engine) -> dict:
