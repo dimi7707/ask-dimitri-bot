@@ -6,7 +6,7 @@ override, without FastAPI trying to bind the factories' own `settings` argument 
 Taking no arguments also makes these wrappers the right place to cache a provider that owns a
 connection pool: FastAPI's own dependency cache spans a single request, so an uncached wrapper
 builds a new provider — and a new pool, to Postgres or to the Bedrock endpoint — per request. All
-three provider dependencies are cached here for that reason; the factories stay uncached because
+four provider dependencies are cached here for that reason; the factories stay uncached because
 they accept an unhashable `Settings`.
 
 Releasing is the other half of caching, and it goes through `app.integrations.lifecycle.Closeable` —
@@ -22,6 +22,8 @@ from app.integrations.embeddings.factory import get_embedding_provider
 from app.integrations.generation.base import GenerationProvider
 from app.integrations.generation.factory import get_generation_provider
 from app.integrations.lifecycle import Closeable
+from app.integrations.rate_limit.base import RateLimitProvider
+from app.integrations.rate_limit.factory import get_rate_limit_provider
 from app.integrations.vector_store.base import VectorStoreProvider
 from app.integrations.vector_store.factory import get_vector_store_provider
 
@@ -65,11 +67,24 @@ def get_generator() -> GenerationProvider:
     return get_generation_provider()
 
 
+@lru_cache
+def get_rate_limiter() -> RateLimitProvider:
+    """One provider per process, so its engine and its single pooled connection survive requests.
+
+    Same reasoning as the vector store: on Lambda the cache spans the invocations of a warm
+    environment, and an engine per request would pay a connection handshake per question. Building it
+    only creates a lazy engine, so resolving this dependency never touches the database; the limiter's
+    failures surface at the call, where `check_daily_limit` fails open. Call `reset_providers()` — not
+    `cache_clear()` — to drop the provider.
+    """
+    return get_rate_limit_provider()
+
+
 # The release surface. Every cached provider dependency belongs here: a reset that walked some of
 # them would be worse than none, because the gap is only visible as a test that fails depending on
 # what ran before it. `tests/api/test_deps.py` asserts this tuple holds *every* cached dependency in
 # the module, since iterating a tuple can never notice something missing from the tuple.
-_CACHED_PROVIDER_DEPENDENCIES = (get_embedder, get_vector_store, get_generator)
+_CACHED_PROVIDER_DEPENDENCIES = (get_embedder, get_vector_store, get_generator, get_rate_limiter)
 
 
 def reset_providers() -> None:

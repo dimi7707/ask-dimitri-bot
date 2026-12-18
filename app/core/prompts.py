@@ -70,3 +70,14 @@ NO_INFORMATION_ANSWER = {
         "Would you like to ask something else about his experience, skills or projects?"
     ),
 }
+
+RATE_LIMIT_ANSWER = {
+    "es": (
+        "Han sido muchas preguntas por hoy, así que el asistente descansa hasta mañana. "
+        "Vuelve a intentarlo entonces y con gusto te cuento sobre el perfil profesional de Dimitri."
+    ),
+    "en": (
+        "That has been a lot of questions for today, so the assistant is taking a break until tomorrow. "
+        "Please come back then and I'll gladly tell you about Dimitri's professional profile."
+    ),
+}

@@ -27,6 +27,9 @@ ALLOWED_LOG_CALL_SITES = {
     ("app/api/errors.py", "_handle_unavailable"): "fixed message; exc_info is the provider error (adb-004)",
     ("app/api/errors.py", "_handle_unexpected"): "fixed message; exc_info is the unhandled error (adb-004)",
     ("app/main.py", "lifespan"): "fixed message; exc_info of a failed provider release (adb-011)",
+    ("app/services/question_limit.py", "check_daily_limit"): (
+        "fixed message; exc_info is the limiter's own error, which never received a question (adb-010)"
+    ),
 }
 
 

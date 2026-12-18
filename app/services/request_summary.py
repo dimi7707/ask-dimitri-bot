@@ -23,6 +23,7 @@ class AnsweredBy(StrEnum):
     SCOPE_GUARD = "scope_guard"
     THRESHOLD_GUARD = "threshold_guard"
     GENERATION = "generation"
+    RATE_LIMIT = "rate_limit"
 
 
 @dataclass

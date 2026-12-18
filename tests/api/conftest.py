@@ -6,6 +6,7 @@ import pytest
 
 from app.api import deps
 from app.main import app
+from tests.api.fakes import FakeRateLimitProvider
 
 
 @pytest.fixture(autouse=True)
@@ -22,6 +23,9 @@ def isolate_provider_state():
     """
     app.dependency_overrides.clear()
     deps.reset_providers()
+    # A permissive limiter for every API test, so none of them reaches a database (adb-010). A test
+    # about the limit overrides it again with a fake of its own.
+    app.dependency_overrides[deps.get_rate_limiter] = lambda: FakeRateLimitProvider()
     yield
     app.dependency_overrides.clear()
     deps.reset_providers()

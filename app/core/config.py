@@ -1,6 +1,7 @@
 import re
 from functools import lru_cache
 from typing import Annotated
+from zoneinfo import ZoneInfo
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
@@ -82,10 +83,39 @@ class Settings(BaseSettings):
     cors_allowed_origins: Annotated[list[str], NoDecode] = []
     enable_api_docs: bool = False
 
+    # Daily question limit (adb-010). A global cap on the questions `/chat` processes per calendar day
+    # in `question_limit_timezone`; past it the API answers 429 without calling any AI provider. The
+    # cap that is *in force* is the one row of `question_limit_config`, which an operator changes with
+    # an UPDATE and no redeploy: this value is only the fallback for a database where that row is
+    # absent, so it is not what to edit to change a running deployment. Bounded below because 0
+    # would turn the bot off. Changing the zone mid-day can start a fresh day key and grant one
+    # extra allowance, once.
+    daily_question_limit: int = Field(default=50, ge=1)
+    question_limit_timezone: str = "UTC"
+    rate_limit_provider: str = "postgres"
+    # Ceiling on each phase of one counter call (waiting for the pooled connection, connecting, running
+    # the statement), so a database that stops answering costs a request at most 3x this before the
+    # limiter fails open. Bounded on both sides: below ~1 ms the server reads a `statement_timeout`
+    # of 0 as *disabled*, and above 10 s three phases would eat Lambda's 30 s.
+    rate_limit_db_timeout: float = Field(default=3, ge=0.1, le=10)
+
     # Object storage (S3 in prod, LocalStack locally via s3_endpoint_url).
     aws_region: str = "us-east-1"
     s3_bucket_name: str = "askdimitri-documents"
     s3_endpoint_url: str | None = None
+
+    @field_validator("question_limit_timezone")
+    @classmethod
+    def _validate_timezone(cls, name: str) -> str:
+        # `ZoneInfo` signals a bad name in three unrelated ways: `ZoneInfoNotFoundError` (a KeyError),
+        # `ValueError` for a malformed key, and `IsADirectoryError` (an OSError) for a name that is a
+        # directory in the zone database, such as `America`. Pydantic wraps only ValueError, so
+        # without this conversion a bad value would escape as a raw KeyError or OSError.
+        try:
+            ZoneInfo(name)
+        except (KeyError, ValueError, OSError) as exc:
+            raise ValueError(f"{name!r} is not an IANA time zone name") from exc
+        return name
 
     @field_validator("cors_allowed_origins", mode="before")
     @classmethod

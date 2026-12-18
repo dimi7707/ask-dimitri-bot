@@ -548,8 +548,10 @@ def provider_cache_sizes() -> list[int]:
     return [dependency.cache_info().currsize for dependency in deps._CACHED_PROVIDER_DEPENDENCIES]
 
 
-def cache_a_double_in_every_dependency(monkeypatch, *, embedder, vector_store, generator) -> dict:
-    """Point all three factories at doubles and populate all three caches.
+def cache_a_double_in_every_dependency(
+    monkeypatch, *, embedder, vector_store, generator, rate_limiter=ClosingProvider
+) -> dict:
+    """Point all four factories at doubles and populate all four caches.
 
     Returns the cached provider keyed by its dependency, so a test can assert per dependency without
     depending on the order `_CACHED_PROVIDER_DEPENDENCIES` happens to list them in.
@@ -557,6 +559,7 @@ def cache_a_double_in_every_dependency(monkeypatch, *, embedder, vector_store, g
     monkeypatch.setattr(deps, "get_embedding_provider", embedder)
     monkeypatch.setattr(deps, "get_vector_store_provider", vector_store)
     monkeypatch.setattr(deps, "get_generation_provider", generator)
+    monkeypatch.setattr(deps, "get_rate_limit_provider", rate_limiter)
     return {dependency: dependency() for dependency in deps._CACHED_PROVIDER_DEPENDENCIES}
 
 
@@ -567,8 +570,8 @@ def test_reset_providers_closes_every_cached_provider_before_dropping_it(monkeyp
 
     deps.reset_providers()
 
-    assert [provider.close_calls for provider in cached.values()] == [1, 1, 1]
-    assert provider_cache_sizes() == [0, 0, 0]
+    assert [provider.close_calls for provider in cached.values()] == [1, 1, 1, 1]
+    assert provider_cache_sizes() == [0, 0, 0, 0]
 
 
 def test_reset_providers_empties_every_cache_even_when_one_close_fails(monkeypatch):
@@ -587,8 +590,8 @@ def test_reset_providers_empties_every_cache_even_when_one_close_fails(monkeypat
     with pytest.raises(RuntimeError, match="client refused to close"):
         deps.reset_providers()
 
-    assert provider_cache_sizes() == [0, 0, 0], "a failed release left a stale provider behind"
-    assert [provider.close_calls for provider in cached.values()] == [1, 1, 1], (
+    assert provider_cache_sizes() == [0, 0, 0, 0], "a failed release left a stale provider behind"
+    assert [provider.close_calls for provider in cached.values()] == [1, 1, 1, 1], (
         "the loop stopped at the failing release instead of continuing past it"
     )
 
@@ -601,13 +604,14 @@ def test_reset_providers_reports_every_failure_not_just_the_first(monkeypatch):
         embedder=FailingToCloseProvider,
         vector_store=FailingToCloseProvider,
         generator=FailingToCloseProvider,
+        rate_limiter=FailingToCloseProvider,
     )
 
     with pytest.raises(ExceptionGroup) as raised:
         deps.reset_providers()
 
-    assert len(raised.value.exceptions) == 3
-    assert provider_cache_sizes() == [0, 0, 0]
+    assert len(raised.value.exceptions) == 4
+    assert provider_cache_sizes() == [0, 0, 0, 0]
 
 
 def test_reset_providers_builds_nothing_when_nothing_is_cached(monkeypatch):
@@ -620,12 +624,17 @@ def test_reset_providers_builds_nothing_when_nothing_is_cached(monkeypatch):
     def must_not_be_called():
         raise AssertionError("reset constructed a provider instead of short-circuiting")
 
-    for factory_name in ("get_embedding_provider", "get_vector_store_provider", "get_generation_provider"):
+    for factory_name in (
+        "get_embedding_provider",
+        "get_vector_store_provider",
+        "get_generation_provider",
+        "get_rate_limit_provider",
+    ):
         monkeypatch.setattr(deps, factory_name, must_not_be_called)
 
     deps.reset_providers()  # the autouse fixture already reset them; a second reset must not raise
 
-    assert provider_cache_sizes() == [0, 0, 0]
+    assert provider_cache_sizes() == [0, 0, 0, 0]
 
 
 # --- adb-002 5.1 an override still beats each cache ----------------------------------------
@@ -669,7 +678,23 @@ def test_registered_override_wins_over_the_cached_generator(monkeypatch):
 
 
 def test_the_autouse_fixture_leaves_every_provider_cache_empty():
-    assert provider_cache_sizes() == [0, 0, 0]
+    assert provider_cache_sizes() == [0, 0, 0, 0]
+
+
+def test_get_rate_limiter_returns_the_same_provider_across_calls(monkeypatch):
+    """One provider per process, so its engine and its one pooled connection outlive a request."""
+    built = []
+
+    def build_provider():
+        built.append(ClosingProvider())
+        return built[-1]
+
+    monkeypatch.setattr(deps, "get_rate_limit_provider", build_provider)
+
+    first, second = deps.get_rate_limiter(), deps.get_rate_limiter()
+
+    assert first is second
+    assert len(built) == 1
 
 
 def test_every_cached_dependency_in_deps_is_registered_for_release():
